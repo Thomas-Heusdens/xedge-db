@@ -5,6 +5,24 @@ competities (seizoenen 2019/20 tot 2025/26). Project voor het vak Data Managemen
 
 > In opbouw.
 
+## Vereisten
+
+- Docker met Docker Compose
+- Een bash-shell (op Windows: Git Bash)
+
+## Starten
+
+```bash
+cp .env.example .env        # kies daarna een eigen wachtwoord in .env
+docker compose up -d --wait
+```
+
+Verbinden met de databank:
+
+```bash
+docker compose exec db psql -U postgres -d xedge
+```
+
 ## Data
 
 De brondata komt van [football-data.co.uk](https://www.football-data.co.uk/) en zit niet in deze
