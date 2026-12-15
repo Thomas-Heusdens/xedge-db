@@ -24,12 +24,21 @@ Verbinden met de databank:
 docker compose exec db psql -U postgres -d xedge
 ```
 
+## Testen
+
+```bash
+./scripts/run_tests.sh      # voert alle bestanden in tests/ uit
+```
+
+Elke test draait in een transactie die wordt teruggedraaid, dus er blijft geen testdata achter.
+
 ## Structuur
 
 | Map | Inhoud |
 |---|---|
 | `sql/` | Genummerde SQL-bestanden, uitgevoerd in volgorde |
 | `scripts/` | Scripts om de databank te beheren |
+| `tests/` | SQL-tests die controleren of de databank foute data weigert |
 
 ## Data
 
