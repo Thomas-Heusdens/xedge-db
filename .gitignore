@@ -1,0 +1,5 @@
+# Licensed source data: download it yourself, never redistribute
+data/raw/
+
+# Local passwords
+.env

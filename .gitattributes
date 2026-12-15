@@ -1,0 +1,6 @@
+# Scripts and SQL run inside a Linux container, so they need LF line endings
+* text=auto
+*.sh  text eol=lf
+*.sql text eol=lf
+*.yml text eol=lf
+.env.example text eol=lf
