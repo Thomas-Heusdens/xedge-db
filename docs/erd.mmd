@@ -1,0 +1,148 @@
+%% ERD of the xEdge database. "NULL" = the column may be empty.
+%% The image docs/erd.png is made from this file with mermaid-cli.
+erDiagram
+  competitions ||--o{ matches : "contains"
+  seasons ||--o{ matches : "contains"
+  stadiums |o--o{ teams : "is home of"
+  teams ||--o{ matches : "plays at home"
+  teams ||--o{ matches : "plays away"
+  matches ||--o{ match_team_stats : "has"
+  matches ||--o{ odds : "has"
+  odds_sources ||--o{ odds : "provides"
+  markets ||--o{ outcomes : "has"
+  outcomes ||--o{ odds : "gets"
+  teams ||--o{ team_aliases : "is also called"
+  data_sources ||--o{ team_aliases : "uses"
+  teams ||--o{ team_ratings : "has"
+  data_sources ||--o{ team_ratings : "provides"
+  matches ||--o{ predictions : "has"
+  outcomes ||--o{ predictions : "gets"
+  model_versions ||--o{ predictions : "makes"
+  app_users ||--o{ followed_matches : "follows"
+  matches ||--o{ followed_matches : "is followed"
+  app_users ||--o{ bets : "places"
+  matches ||--o{ bets : "has"
+  outcomes ||--o{ bets : "is chosen"
+
+  competitions {
+    smallint competition_id PK
+    text code UK
+    text name
+    text country
+  }
+  seasons {
+    smallint season_id PK
+    smallint start_year UK
+  }
+  stadiums {
+    integer stadium_id PK
+    text wikidata_id UK
+    text name
+    numeric latitude "NULL"
+    numeric longitude "NULL"
+    integer capacity "NULL"
+  }
+  teams {
+    integer team_id PK
+    text name UK
+    integer stadium_id FK "NULL"
+  }
+  matches {
+    integer match_id PK
+    smallint competition_id FK
+    smallint season_id FK
+    integer home_team_id FK, UK
+    integer away_team_id FK, UK
+    date match_date UK
+    time kickoff_time "NULL"
+    smallint home_goals "NULL"
+    smallint away_goals "NULL"
+    smallint ht_home_goals "NULL"
+    smallint ht_away_goals "NULL"
+  }
+  match_team_stats {
+    integer match_id PK, FK
+    boolean is_home PK
+    smallint shots "NULL"
+    smallint shots_on_target "NULL"
+    smallint corners "NULL"
+    smallint fouls "NULL"
+    smallint yellow_cards "NULL"
+    smallint red_cards "NULL"
+    numeric expected_goals "NULL"
+  }
+  odds_sources {
+    smallint odds_source_id PK
+    text code UK
+    text name
+  }
+  markets {
+    smallint market_id PK
+    text code UK
+    text name
+  }
+  outcomes {
+    smallint market_id PK, FK
+    text outcome_code PK
+    text name
+  }
+  odds {
+    integer match_id PK, FK
+    smallint market_id PK, FK
+    text outcome_code PK, FK
+    smallint odds_source_id PK, FK
+    boolean is_closing PK
+    numeric odd
+  }
+  data_sources {
+    smallint data_source_id PK
+    text code UK
+    text name
+  }
+  team_aliases {
+    smallint data_source_id PK, FK
+    text alias PK
+    integer team_id FK
+  }
+  team_ratings {
+    integer team_id PK, FK
+    smallint data_source_id PK, FK
+    date valid_from PK
+    numeric rating
+  }
+  model_versions {
+    smallint model_version_id PK
+    text name UK
+    text description
+    timestamptz created_at
+  }
+  predictions {
+    integer match_id PK, FK
+    smallint market_id PK, FK
+    text outcome_code PK, FK
+    smallint model_version_id PK, FK
+    numeric probability
+    boolean outcome_occurred "NULL"
+    numeric brier_score "NULL"
+  }
+  app_users {
+    integer user_id PK
+    text email UK
+    text display_name
+    timestamptz created_at
+  }
+  followed_matches {
+    integer user_id PK, FK
+    integer match_id PK, FK
+    timestamptz followed_at
+  }
+  bets {
+    integer bet_id PK
+    integer user_id FK
+    integer match_id FK
+    smallint market_id FK
+    text outcome_code FK
+    numeric stake
+    numeric odd
+    timestamptz placed_at
+  }

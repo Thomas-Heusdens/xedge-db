@@ -1,0 +1,117 @@
+# Database design
+
+The full structure is in [`sql/01_schema.sql`](../sql/01_schema.sql). The diagram is made from
+[`erd.mmd`](erd.mmd).
+
+![ERD of the xEdge database](erd.png)
+
+`PK` = primary key, `FK` = foreign key, `UK` = unique, `NULL` = the column may be empty.
+
+## The tables
+
+| Group | Tables | Content |
+|---|---|---|
+| Competitions and teams | `competitions`, `seasons`, `teams`, `stadiums` | 8 competitions, 7 seasons, the teams and their stadiums |
+| Matches | `matches`, `match_team_stats` | Date, teams and score, plus statistics per team |
+| Odds | `odds_sources`, `markets`, `outcomes`, `odds` | One row per odd |
+| Sources | `data_sources`, `team_aliases`, `team_ratings` | Team names per source and the strength of a team (Elo) |
+| Predictions | `model_versions`, `predictions` | Probability per match, outcome and model version |
+| Users | `app_users`, `followed_matches`, `bets` | Designed, but empty until the web app exists |
+
+## Normalisation
+
+The schema is in third normal form (3NF): every column depends on the key, the whole key and nothing but the key.
+There is one deliberate exception, in `predictions`.
+
+### Odds: long, not wide
+
+In the CSV every odd has its own column (`B365H`, `B365D`, `AvgCH`, ...), up to 40 per match. In `odds` every odd is
+a row.
+
+- A new bookmaker or market adds new rows, not new columns.
+- One rule, `CHECK (odd > 1)`, checks all odds. A wide table would need the same rule 40 times.
+- An odd that does not exist is simply not a row. In a wide table it would be an empty column.
+
+The downside is many more rows, about 614,000. That is why the indexes are measured later.
+
+### An outcome belongs to a market
+
+The code `H` means nothing without the market `1X2`. That is why the key of `outcomes` is the combination
+(`market_id`, `outcome_code`). `odds`, `predictions` and `bets` point to that key with two columns. The database then
+refuses an outcome that does not belong to the market, for example "over" in the market 1X2.
+
+### The result is not stored
+
+A win, draw or loss follows from the goals. If the result were a column too, the two could contradict each other. In
+the source data the result matches the goals for all 18,754 matches, so nothing is lost.
+
+### Stadiums separate from teams
+
+Two teams can play in the same stadium, like Inter and Milan. The capacity belongs to the stadium, not to the team.
+In `teams` it would be stored twice.
+
+### Statistics per side, not per team
+
+The key of `match_team_stats` is (`match_id`, `is_home`). With a `team_id`, a row could point to a team that did not
+play in that match. Now that is impossible, and there are never more than two rows per match.
+
+### Team names per source
+
+Every source spells names differently. `team_aliases` links each spelling to one team. The primary key
+(`data_source_id`, `alias`) makes sure that a name within one source never points to two teams.
+
+### Two kinds of sources
+
+`odds_sources` holds bookmakers and market figures, `data_sources` holds sources of names and ratings. In a single
+table, the foreign key would accept an odd "from Wikidata".
+
+### Ratings without an end date
+
+A rating in `team_ratings` counts from `valid_from` until the next one starts. An end date would repeat what the next
+row already says, and then two periods could overlap.
+
+### Deliberate exception: `predictions`
+
+`outcome_occurred` and `brier_score` can be derived from the goals and the probability. They are stored anyway, so the
+track record does not have to calculate them again for all predictions every time. The risk is that they become wrong
+when a score changes. That is why a trigger will fill them in, not the user.
+
+## Keys
+
+- **Tables that other tables point to** mostly have their own number (`GENERATED ALWAYS AS IDENTITY`). PostgreSQL
+  creates a sequence for this behind the scenes. Gaps in the numbers are normal.
+- **`odds`, `predictions` and `match_team_stats`** have a composite primary key. It blocks duplicate rows, and an extra
+  number with a separate `UNIQUE` would cost a second index.
+- **`matches`** has a `UNIQUE` on home team, away team and date. The date is needed: because of the Belgian play-offs,
+  the same fixture occurs twice in one season 215 times.
+
+## Integrity rules
+
+Every rule has a name, so an error message immediately says what is wrong.
+
+| Rule | Example |
+|---|---|
+| Valid values | `odd > 1`, probability between 0 and 1, goals not negative |
+| Consistency within a row | A team does not play against itself; half-time goals are not higher than the final score |
+| All or nothing | Both final scores are filled in or neither; the same for coordinates |
+| References | An odd can only belong to a match, source and outcome that exist |
+| Deleting | Deleting a user also deletes that user's bets (`ON DELETE CASCADE`) |
+
+A `CHECK` only refuses a row when the condition is false. With an empty value the answer is "unknown" and the row is
+accepted. Where a value is required, the column is therefore also `NOT NULL`.
+
+### What is not enforced
+
+- **Shots on target may be higher than shots.** This occurs once in the source data (Newcastle - West Ham, 2021/22:
+  9 against 8). The value is stored as delivered.
+- **Whether the date fits the season.** A `CHECK` only sees its own row, not another table.
+
+## Tests
+
+[`tests/01_constraints.sql`](../tests/01_constraints.sql) tries a bad row for every rule and checks that exactly that
+rule refuses it: 78 constraints and 57 required columns. The test also fails when a constraint is added without a test.
+Everything runs in one transaction that is rolled back.
+
+```bash
+./scripts/run_tests.sh
+```
