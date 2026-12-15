@@ -1,6 +1,6 @@
 -- xEdge schema: all tables with their keys, constraints and comments.
 -- Parent tables come before child tables, because a foreign key can only point to
--- a table that already exists. The design choices are explained in docs/ontwerp.md.
+-- a table that already exists. The design choices are explained in docs/design.md.
 --
 -- NULL and CHECK: a CHECK only rejects a row when its condition is FALSE. With a NULL
 -- value the condition is unknown and the row is accepted. Columns that may be empty
