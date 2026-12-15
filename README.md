@@ -15,6 +15,7 @@ competities (seizoenen 2019/20 tot 2025/26). Project voor het vak Data Managemen
 ```bash
 cp .env.example .env        # kies daarna een eigen wachtwoord in .env
 docker compose up -d --wait
+./scripts/reset_db.sh       # bouwt de databank vanaf nul op (wist alle data)
 ```
 
 Verbinden met de databank:
@@ -22,6 +23,13 @@ Verbinden met de databank:
 ```bash
 docker compose exec db psql -U postgres -d xedge
 ```
+
+## Structuur
+
+| Map | Inhoud |
+|---|---|
+| `sql/` | Genummerde SQL-bestanden, uitgevoerd in volgorde |
+| `scripts/` | Scripts om de databank te beheren |
 
 ## Data
 
