@@ -76,6 +76,48 @@ row already says, and then two periods could overlap.
 track record does not have to calculate them again for all predictions every time. The risk is that they become wrong
 when a score changes. That is why a trigger will fill them in, not the user.
 
+## Import: from CSV to tables
+
+```
+CSV file  ->  staging.football_data  ->  teams, team_aliases, matches, match_team_stats, odds
+              (text, as delivered)   ->  staging.rejected_values (odds that are not valid)
+```
+
+[`load_football_data.sh`](../scripts/load_football_data.sh) does this for every file. The procedure `import_season` in
+[`04_import.sql`](../sql/04_import.sql) does the second step.
+
+### Staging: first load, then check
+
+The columns differ per file and a few values are wrong. `staging.football_data` has a text column for every column name
+that occurs in at least one file, so a line always fits. Checking and converting happens afterwards, inside the
+database. This table is a copy of the source and is not normalised on purpose.
+
+Staging has its own schema, so raw data and checked data stay apart and can get different privileges.
+
+### One file is one transaction
+
+Copying the lines and filling the tables happens in one transaction per file. When something fails, nothing of that file
+stays behind. The files before it stay loaded. That is why `import_season` has no `COMMIT`: the caller decides.
+
+### From columns to rows
+
+The view `staging.v_football_data_odds` turns the 40 odds columns into rows and writes out what each column name means:
+source, market, outcome and whether it is a closing odd. The list of columns exists only once, and the procedure uses it
+for the valid and for the invalid odds.
+
+### Invalid values
+
+- **An odd that is not valid is skipped** and stored in `staging.rejected_values`. The rest of the match is still
+  correct without it.
+- **A score, date or statistic that is not valid stops the file.** A match with a wrong score would be wrong itself.
+
+Without `rejected_values` nobody could tell whether a missing odd was refused or never delivered.
+
+### Loading again
+
+The import uses `ON CONFLICT DO NOTHING`: a row that already exists is left alone, so a second run changes nothing. The
+downside is that a correction in the source is not picked up. In that case the database is rebuilt and loaded again.
+
 ## Keys
 
 - **Tables that other tables point to** mostly have their own number (`GENERATED ALWAYS AS IDENTITY`). PostgreSQL
@@ -104,13 +146,19 @@ accepted. Where a value is required, the column is therefore also `NOT NULL`.
 
 - **Shots on target may be higher than shots.** This occurs once in the source data (Newcastle - West Ham, 2021/22:
   9 against 8). The value is stored as delivered.
-- **Whether the date fits the season.** A `CHECK` only sees its own row, not another table.
+- **Whether the date fits the season.** A `CHECK` only sees its own row, not another table. The import does check that
+  the year of the date belongs to the season.
 
 ## Tests
 
 [`tests/01_constraints.sql`](../tests/01_constraints.sql) tries a bad row for every rule and checks that exactly that
 rule refuses it: 78 constraints and 57 required columns. The test also fails when a constraint is added without a test.
 Everything runs in one transaction that is rolled back.
+
+[`tests/02_lookup_data.sql`](../tests/02_lookup_data.sql) checks the fixed lists, such as the leagues and the markets.
+
+[`tests/03_import.sql`](../tests/03_import.sql) imports made-up matches. It checks all 40 odds columns, a second run that
+changes nothing, and files that must be refused without leaving anything behind.
 
 ```bash
 ./scripts/run_tests.sh
