@@ -106,6 +106,25 @@ BEGIN
     IF v_matches <> v_lines THEN
         RAISE EXCEPTION '% %: % lines in staging but % matches', p_start_year, p_league_code, v_lines, v_matches;
     END IF;
+
+    -- 4. Statistics. In the file both teams are on one line, here every team gets its own row.
+    --    LATERAL means: make these two rows again for every line, with the values of that line
+
+    INSERT INTO match_team_stats (match_id, is_home, shots, shots_on_target, corners, fouls, yellow_cards, red_cards)
+    SELECT m.match_id, s.is_home, s.shots::smallint, s.shots_on_target::smallint, s.corners::smallint,
+           s.fouls::smallint, s.yellow_cards::smallint, s.red_cards::smallint
+    FROM staging.football_data f
+    JOIN team_aliases home ON home.data_source_id = v_data_source_id AND home.alias = f."HomeTeam"
+    JOIN team_aliases away ON away.data_source_id = v_data_source_id AND away.alias = f."AwayTeam"
+    JOIN matches m ON m.home_team_id = home.team_id
+                  AND m.away_team_id = away.team_id
+                  AND m.match_date = to_date(f."Date", 'DD/MM/YYYY')
+    CROSS JOIN LATERAL (VALUES
+        (true,  f."HS", f."HST", f."HC", f."HF", f."HY", f."HR"),
+        (false, f."AS", f."AST", f."AC", f."AF", f."AY", f."AR")
+    ) AS s (is_home, shots, shots_on_target, corners, fouls, yellow_cards, red_cards)
+    WHERE f.start_year = p_start_year AND f.league_code = p_league_code
+    ON CONFLICT (match_id, is_home) DO NOTHING;
 END;
 $$;
 

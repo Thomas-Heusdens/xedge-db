@@ -49,6 +49,12 @@ VALUES (2099, 'TEST', 2, 'TEST', '09/08/2099', '19:45', 'Test A',     'Test B', 
        (2099, 'TEST', 3, 'TEST', '01/05/2100', '19:45', 'Test A',     'Test B',     '0', '0', '0',  '0'),
        (2099, 'TEST', 4, 'TEST', '16/08/2099', '14:00', 'Test Short', 'Test A',     '5', '0', NULL, NULL);
 
+-- Only the first match has statistics. All values differ, so a swapped column is noticed
+UPDATE staging.football_data
+SET "HS" = '15', "AS" = '12', "HST" = '7', "AST" = '5', "HC" = '11', "AC" = '2',
+    "HF" = '9',  "AF" = '10', "HY" = '3',  "AY" = '4',  "HR" = '0',  "AR" = '1'
+WHERE start_year = 2099 AND line_number = 2;
+
 -- must_stop() calls the procedure and expects an error with the given text. The block with
 -- EXCEPTION undoes everything the procedure did, just like a ROLLBACK of one file.
 CREATE PROCEDURE pg_temp.must_stop(p_start_year integer, p_league_code text, p_expected_error text)
@@ -69,6 +75,7 @@ $$;
 -- The normal case, called twice: the second call must not add or change anything
 CALL import_season(2099, 'TEST');
 CREATE TEMP TABLE first_result ON COMMIT DROP AS SELECT * FROM matches;
+CREATE TEMP TABLE first_stats ON COMMIT DROP AS SELECT * FROM match_team_stats;
 CALL import_season(2099, 'TEST');
 
 DO $$
@@ -96,6 +103,23 @@ BEGIN
     IF EXISTS (SELECT * FROM matches EXCEPT SELECT * FROM first_result)
        OR (SELECT count(*) FROM matches) <> (SELECT count(*) FROM first_result) THEN
         RAISE EXCEPTION 'the second call changed matches';
+    END IF;
+
+    -- Two rows per match, also when the source gives no statistics
+    SELECT string_agg(concat_ws(' ', CASE WHEN s.is_home THEN 'home' ELSE 'away' END, s.shots, s.shots_on_target,
+                                s.corners, s.fouls, s.yellow_cards, s.red_cards), '; '
+                      ORDER BY m.match_date, s.is_home DESC) INTO v_found
+    FROM match_team_stats s
+    JOIN matches m ON m.match_id = s.match_id
+    JOIN competitions c ON c.competition_id = m.competition_id
+    WHERE c.code = 'TEST';
+    IF v_found IS DISTINCT FROM 'home 15 7 11 9 3 0; away 12 5 2 10 4 1; home; away; home; away' THEN
+        RAISE EXCEPTION 'wrong statistics: %', v_found;
+    END IF;
+
+    IF EXISTS (SELECT * FROM match_team_stats EXCEPT SELECT * FROM first_stats)
+       OR (SELECT count(*) FROM match_team_stats) <> (SELECT count(*) FROM first_stats) THEN
+        RAISE EXCEPTION 'the second call changed match_team_stats';
     END IF;
 END;
 $$;
