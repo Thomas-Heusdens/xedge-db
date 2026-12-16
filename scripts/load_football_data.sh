@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Load the CSV files of football-data.co.uk into staging.football_data.
+# Load the CSV files of football-data.co.uk: first into staging.football_data, then with the
+# procedure import_season into the real tables.
 # Every file is one transaction: it is loaded completely or not at all. The script stops at
-# the first file that fails; the files before it stay loaded. Running it again is safe,
-# because the old lines of a file are deleted before the new ones are copied.
+# the first file that fails; the files before it stay loaded. Running it again is safe: the
+# lines in staging are replaced, and the procedure leaves existing rows alone.
 #
 # Usage (Git Bash, Linux or macOS):  ./scripts/load_football_data.sh [folder]
 #   folder   holds <season>/<league>.csv, e.g. 2019-20/E0.csv (default: data/raw/football-data)
@@ -19,7 +20,7 @@ if [ "${#files[@]}" -eq 0 ]; then
   exit 1
 fi
 
-# Print the SQL that loads one file: delete the old lines, copy the new ones, count them.
+# Print the SQL that loads one file: delete the old lines, copy the new ones, import them, count them.
 # $1 = file, $2 = start year, $3 = league code
 file_to_sql() {
   echo "DELETE FROM staging.football_data WHERE start_year = $2 AND league_code = '$3';"
@@ -39,6 +40,7 @@ file_to_sql() {
     { print year "," league "," NR "," $0 }
   ' "$1"
   echo '\.'   # end of the data
+  echo "CALL import_season($2, '$3');"
   echo "SELECT count(*) FROM staging.football_data WHERE start_year = $2 AND league_code = '$3';"
 }
 
@@ -59,4 +61,4 @@ for file in "${files[@]}"; do
   total=$((total + loaded))
 done
 
-echo "Done: ${#files[@]} files, ${total} matches in staging.football_data."
+echo "Done: ${#files[@]} files, ${total} matches imported."
