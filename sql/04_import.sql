@@ -19,6 +19,59 @@ $$;
 
 COMMENT ON FUNCTION parse_odd(text) IS 'Turns the text of an odd into a number. Gives NULL when the text is not a valid odd, so the import can skip it';
 
+-- From wide to long: in the file every odd has its own column, here every odd is a row.
+-- Empty values are left out. The column odd is NULL when the value is not a valid odd.
+CREATE VIEW staging.v_football_data_odds AS
+SELECT f.start_year, f.league_code, f.line_number,
+       o.column_name, o.odds_source_code, o.market_code, o.outcome_code, o.is_closing, o.value,
+       parse_odd(o.value) AS odd
+FROM staging.football_data f
+CROSS JOIN LATERAL (VALUES
+    ('B365H',     'B365', '1X2',  'H', false, f."B365H"),
+    ('B365D',     'B365', '1X2',  'D', false, f."B365D"),
+    ('B365A',     'B365', '1X2',  'A', false, f."B365A"),
+    ('B365>2.5',  'B365', 'OU25', 'O', false, f."B365>2.5"),
+    ('B365<2.5',  'B365', 'OU25', 'U', false, f."B365<2.5"),
+    ('B365CH',    'B365', '1X2',  'H', true,  f."B365CH"),
+    ('B365CD',    'B365', '1X2',  'D', true,  f."B365CD"),
+    ('B365CA',    'B365', '1X2',  'A', true,  f."B365CA"),
+    ('B365C>2.5', 'B365', 'OU25', 'O', true,  f."B365C>2.5"),
+    ('B365C<2.5', 'B365', 'OU25', 'U', true,  f."B365C<2.5"),
+    ('BFEH',      'BFE',  '1X2',  'H', false, f."BFEH"),
+    ('BFED',      'BFE',  '1X2',  'D', false, f."BFED"),
+    ('BFEA',      'BFE',  '1X2',  'A', false, f."BFEA"),
+    ('BFE>2.5',   'BFE',  'OU25', 'O', false, f."BFE>2.5"),
+    ('BFE<2.5',   'BFE',  'OU25', 'U', false, f."BFE<2.5"),
+    ('BFECH',     'BFE',  '1X2',  'H', true,  f."BFECH"),
+    ('BFECD',     'BFE',  '1X2',  'D', true,  f."BFECD"),
+    ('BFECA',     'BFE',  '1X2',  'A', true,  f."BFECA"),
+    ('BFEC>2.5',  'BFE',  'OU25', 'O', true,  f."BFEC>2.5"),
+    ('BFEC<2.5',  'BFE',  'OU25', 'U', true,  f."BFEC<2.5"),
+    ('AvgH',      'Avg',  '1X2',  'H', false, f."AvgH"),
+    ('AvgD',      'Avg',  '1X2',  'D', false, f."AvgD"),
+    ('AvgA',      'Avg',  '1X2',  'A', false, f."AvgA"),
+    ('Avg>2.5',   'Avg',  'OU25', 'O', false, f."Avg>2.5"),
+    ('Avg<2.5',   'Avg',  'OU25', 'U', false, f."Avg<2.5"),
+    ('AvgCH',     'Avg',  '1X2',  'H', true,  f."AvgCH"),
+    ('AvgCD',     'Avg',  '1X2',  'D', true,  f."AvgCD"),
+    ('AvgCA',     'Avg',  '1X2',  'A', true,  f."AvgCA"),
+    ('AvgC>2.5',  'Avg',  'OU25', 'O', true,  f."AvgC>2.5"),
+    ('AvgC<2.5',  'Avg',  'OU25', 'U', true,  f."AvgC<2.5"),
+    ('MaxH',      'Max',  '1X2',  'H', false, f."MaxH"),
+    ('MaxD',      'Max',  '1X2',  'D', false, f."MaxD"),
+    ('MaxA',      'Max',  '1X2',  'A', false, f."MaxA"),
+    ('Max>2.5',   'Max',  'OU25', 'O', false, f."Max>2.5"),
+    ('Max<2.5',   'Max',  'OU25', 'U', false, f."Max<2.5"),
+    ('MaxCH',     'Max',  '1X2',  'H', true,  f."MaxCH"),
+    ('MaxCD',     'Max',  '1X2',  'D', true,  f."MaxCD"),
+    ('MaxCA',     'Max',  '1X2',  'A', true,  f."MaxCA"),
+    ('MaxC>2.5',  'Max',  'OU25', 'O', true,  f."MaxC>2.5"),
+    ('MaxC<2.5',  'Max',  'OU25', 'U', true,  f."MaxC<2.5")
+) AS o (column_name, odds_source_code, market_code, outcome_code, is_closing, value)
+WHERE o.value IS NOT NULL;
+
+COMMENT ON VIEW staging.v_football_data_odds IS 'The odds of football_data as one row per odd, with the meaning of the CSV column written out';
+
 -- Moves one file (one league in one season) from staging to the real tables.
 -- It does not COMMIT: the caller decides. When one step fails, everything is undone.
 -- Existing rows are left alone, so calling it again changes nothing.
@@ -31,6 +84,8 @@ DECLARE
     v_lines          integer;
     v_wrong_lines    integer;
     v_matches        integer;
+    v_valid_odds     integer;
+    v_odds           integer;
 BEGIN
     -- 1. Look up the ids, and check that the lines belong to this season and league
 
@@ -125,6 +180,47 @@ BEGIN
     ) AS s (is_home, shots, shots_on_target, corners, fouls, yellow_cards, red_cards)
     WHERE f.start_year = p_start_year AND f.league_code = p_league_code
     ON CONFLICT (match_id, is_home) DO NOTHING;
+
+    -- 5. Odds. The valid ones go to odds, the invalid ones to rejected_values
+
+    INSERT INTO odds (match_id, market_id, outcome_code, odds_source_id, is_closing, odd)
+    SELECT m.match_id, mk.market_id, o.outcome_code, os.odds_source_id, o.is_closing, o.odd
+    FROM staging.v_football_data_odds o
+    JOIN staging.football_data f ON f.start_year = o.start_year
+                                AND f.league_code = o.league_code
+                                AND f.line_number = o.line_number
+    JOIN team_aliases home ON home.data_source_id = v_data_source_id AND home.alias = f."HomeTeam"
+    JOIN team_aliases away ON away.data_source_id = v_data_source_id AND away.alias = f."AwayTeam"
+    JOIN matches m ON m.home_team_id = home.team_id
+                  AND m.away_team_id = away.team_id
+                  AND m.match_date = to_date(f."Date", 'DD/MM/YYYY')
+    JOIN markets mk ON mk.code = o.market_code
+    JOIN odds_sources os ON os.code = o.odds_source_code
+    WHERE o.start_year = p_start_year AND o.league_code = p_league_code
+      AND o.odd IS NOT NULL
+    ON CONFLICT (match_id, market_id, outcome_code, odds_source_id, is_closing) DO NOTHING;
+
+    INSERT INTO staging.rejected_values (start_year, league_code, line_number, column_name, value)
+    SELECT start_year, league_code, line_number, column_name, value
+    FROM staging.v_football_data_odds
+    WHERE start_year = p_start_year AND league_code = p_league_code
+      AND odd IS NULL
+    ON CONFLICT (start_year, league_code, line_number, column_name) DO NOTHING;
+
+    -- Every valid odd must now be in the table, so none can get lost in the joins
+    SELECT count(*) INTO v_valid_odds
+    FROM staging.v_football_data_odds
+    WHERE start_year = p_start_year AND league_code = p_league_code
+      AND odd IS NOT NULL;
+
+    SELECT count(*) INTO v_odds
+    FROM odds o
+    JOIN matches m ON m.match_id = o.match_id
+    WHERE m.season_id = v_season_id AND m.competition_id = v_competition_id;
+
+    IF v_odds <> v_valid_odds THEN
+        RAISE EXCEPTION '% %: % valid odds in staging but % in odds', p_start_year, p_league_code, v_valid_odds, v_odds;
+    END IF;
 END;
 $$;
 

@@ -100,3 +100,19 @@ COMMENT ON TABLE staging.football_data IS 'One row per line of a football-data.c
 COMMENT ON COLUMN staging.football_data.start_year IS 'Year in which the season of the file starts: 2019 for the folder 2019-20';
 COMMENT ON COLUMN staging.football_data.league_code IS 'Name of the file without .csv, e.g. E0';
 COMMENT ON COLUMN staging.football_data.line_number IS 'Line in the CSV file. The header is line 1, so the first match is line 2';
+
+-- Values that the import skipped, so a wrong value never disappears without a trace
+CREATE TABLE staging.rejected_values (
+    start_year  smallint,
+    league_code text,
+    line_number integer,
+    column_name text,
+    value       text NOT NULL,
+    CONSTRAINT pk_rejected_values_line_column PRIMARY KEY (start_year, league_code, line_number, column_name),
+    -- Loading a file again deletes its old lines, and then also what was rejected in them
+    CONSTRAINT fk_rejected_values_line FOREIGN KEY (start_year, league_code, line_number)
+        REFERENCES staging.football_data (start_year, league_code, line_number) ON DELETE CASCADE
+);
+
+COMMENT ON TABLE staging.rejected_values IS 'Odds that the import skipped because they are not valid, with the exact place in the CSV file';
+COMMENT ON COLUMN staging.rejected_values.column_name IS 'Column in the CSV file, e.g. B365CH';

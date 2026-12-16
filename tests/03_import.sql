@@ -55,6 +55,31 @@ SET "HS" = '15', "AS" = '12', "HST" = '7', "AST" = '5', "HC" = '11', "AC" = '2',
     "HF" = '9',  "AF" = '10', "HY" = '3',  "AY" = '4',  "HR" = '0',  "AR" = '1'
 WHERE start_year = 2099 AND line_number = 2;
 
+-- The first match gets a value in all 40 odds columns: 1.01, 1.02, 1.03, ... The name of the
+-- column is built from its parts here, so this checks the list in the view independently.
+CREATE TEMP TABLE expected_odds ON COMMIT DROP AS
+SELECT s.source || c.closing || o.suffix AS column_name, s.source, c.closing = 'C' AS is_closing,
+       o.market, o.outcome, 1 + (row_number() OVER ())::numeric / 100 AS odd
+FROM (VALUES ('B365'), ('BFE'), ('Avg'), ('Max')) AS s (source)
+CROSS JOIN (VALUES (''), ('C')) AS c (closing)
+CROSS JOIN (VALUES ('H', '1X2', 'H'), ('D', '1X2', 'D'), ('A', '1X2', 'A'),
+                   ('>2.5', 'OU25', 'O'), ('<2.5', 'OU25', 'U')) AS o (suffix, market, outcome);
+
+DO $$
+DECLARE
+    e record;
+BEGIN
+    FOR e IN SELECT * FROM expected_odds LOOP
+        EXECUTE format('UPDATE staging.football_data SET %I = %L WHERE start_year = 2099 AND line_number = 2',
+                       e.column_name, e.odd);
+    END LOOP;
+END;
+$$;
+
+-- The second match has one valid odd and two invalid ones, the third match has no odds
+UPDATE staging.football_data SET "B365H" = '1.85', "B365CH" = '#', "AvgC>2.5" = '0.42'
+WHERE start_year = 2099 AND line_number = 3;
+
 -- must_stop() calls the procedure and expects an error with the given text. The block with
 -- EXCEPTION undoes everything the procedure did, just like a ROLLBACK of one file.
 CREATE PROCEDURE pg_temp.must_stop(p_start_year integer, p_league_code text, p_expected_error text)
@@ -76,6 +101,7 @@ $$;
 CALL import_season(2099, 'TEST');
 CREATE TEMP TABLE first_result ON COMMIT DROP AS SELECT * FROM matches;
 CREATE TEMP TABLE first_stats ON COMMIT DROP AS SELECT * FROM match_team_stats;
+CREATE TEMP TABLE first_odds ON COMMIT DROP AS SELECT * FROM odds;
 CALL import_season(2099, 'TEST');
 
 DO $$
@@ -120,6 +146,44 @@ BEGIN
     IF EXISTS (SELECT * FROM match_team_stats EXCEPT SELECT * FROM first_stats)
        OR (SELECT count(*) FROM match_team_stats) <> (SELECT count(*) FROM first_stats) THEN
         RAISE EXCEPTION 'the second call changed match_team_stats';
+    END IF;
+
+    -- All 40 odds of the first match, each with the right source, market, outcome and moment
+    SELECT string_agg(e.column_name, ', ') INTO v_found
+    FROM expected_odds e
+    WHERE NOT EXISTS (
+        SELECT 1
+        FROM odds o
+        JOIN matches m ON m.match_id = o.match_id
+        JOIN competitions c ON c.competition_id = m.competition_id
+        JOIN markets mk ON mk.market_id = o.market_id
+        JOIN odds_sources os ON os.odds_source_id = o.odds_source_id
+        WHERE c.code = 'TEST' AND m.match_date = '2099-08-09'
+          AND mk.code = e.market AND o.outcome_code = e.outcome AND os.code = e.source
+          AND o.is_closing = e.is_closing AND o.odd = e.odd);
+    IF v_found IS NOT NULL THEN
+        RAISE EXCEPTION 'missing or wrong odds: %', v_found;
+    END IF;
+
+    SELECT string_agg(m.match_date || ': ' || n.odds, '; ' ORDER BY m.match_date) INTO v_found
+    FROM (SELECT match_id, count(*) AS odds FROM odds GROUP BY match_id) n
+    JOIN matches m ON m.match_id = n.match_id
+    JOIN competitions c ON c.competition_id = m.competition_id
+    WHERE c.code = 'TEST';
+    IF v_found IS DISTINCT FROM '2099-08-09: 40; 2100-05-01: 1' THEN
+        RAISE EXCEPTION 'wrong number of odds: %', v_found;
+    END IF;
+
+    SELECT string_agg(concat_ws(' ', line_number, column_name, value), '; ' ORDER BY column_name COLLATE "C") INTO v_found
+    FROM staging.rejected_values
+    WHERE league_code = 'TEST';
+    IF v_found IS DISTINCT FROM '3 AvgC>2.5 0.42; 3 B365CH #' THEN
+        RAISE EXCEPTION 'wrong rejected values: %', v_found;
+    END IF;
+
+    IF EXISTS (SELECT * FROM odds EXCEPT SELECT * FROM first_odds)
+       OR (SELECT count(*) FROM odds) <> (SELECT count(*) FROM first_odds) THEN
+        RAISE EXCEPTION 'the second call changed odds';
     END IF;
 END;
 $$;
