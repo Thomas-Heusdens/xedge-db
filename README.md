@@ -18,6 +18,12 @@ docker compose up -d --wait
 ./scripts/reset_db.sh       # builds the database from zero (deletes all data)
 ```
 
+Place the CSV files in `data/raw/football-data/` as described in [`docs/dataset.md`](docs/dataset.md), then load them:
+
+```bash
+./scripts/load_football_data.sh
+```
+
 Connect to the database:
 
 ```bash
@@ -37,9 +43,9 @@ Every test runs in a transaction that is rolled back, so no test data stays behi
 | Folder | Content |
 |---|---|
 | `sql/` | Numbered SQL files, run in order |
-| `scripts/` | Scripts to manage the database |
-| `tests/` | SQL tests that check whether the database refuses bad data |
-| `docs/` | Design of the database and the sources used |
+| `scripts/` | Scripts to rebuild, load and test the database, and a report on the data |
+| `tests/` | SQL tests that check whether the database refuses bad data and imports correctly |
+| `docs/` | Design of the database, description of the dataset and the sources used |
 
 ## Data
 
