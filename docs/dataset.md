@@ -1,5 +1,16 @@
 # Dataset
 
+The database has three kinds of data:
+
+| Data | Where it comes from | Tables |
+|---|---|---|
+| Results, statistics and odds | football-data.co.uk | `teams`, `matches`, `match_team_stats`, `odds` |
+| Stadiums | Wikidata | `stadiums`, and the link in `teams` |
+| Elo ratings | Calculated from our own matches | `team_ratings` |
+
+The first part of this page is about football-data.co.uk. [Stadiums](#stadiums-from-wikidata) and
+[Elo ratings](#elo-ratings) follow after it.
+
 ## Source
 
 The data comes from [football-data.co.uk](https://www.football-data.co.uk/): one CSV file per league per season, with
@@ -108,3 +119,116 @@ score. These values are `NULL`.
 **Kick-off times** are in UK time for every league, as delivered.
 
 **Expected goals** are not in these files, so `expected_goals` is empty.
+
+## Stadiums from Wikidata
+
+[Wikidata](https://www.wikidata.org/) gives the stadiums of the clubs, with coordinates and capacity. It is available
+under CC0, so it may be used freely.
+
+### Downloading
+
+There are 9 files, downloaded by hand on 16 December 2026 from the [query page](https://query.wikidata.org/): one per
+league, and one with 5 clubs that the other files miss. Place them in `data/raw/wikidata/`:
+
+```
+data/raw/wikidata/
+├── stadiums_B1.csv
+├── ...
+├── stadiums_SP1.csv
+└── stadiums_extra.csv
+```
+
+Query for one league. Replace `Q9448` in both places:
+
+```sparql
+SELECT DISTINCT ?club ?clubLabel ?venue ?venueLabel ?coord ?capacity ?from ?until WHERE {
+  { SELECT DISTINCT ?club WHERE {
+      { ?club wdt:P118 wd:Q9448 } UNION { ?season wdt:P3450 wd:Q9448 ; wdt:P1923 ?club }
+      ?club wdt:P115 [] } }
+  ?club p:P115 ?st . ?st ps:P115 ?venue .
+  OPTIONAL { ?st pq:P580 ?from } OPTIONAL { ?st pq:P582 ?until }
+  OPTIONAL { ?venue wdt:P625 ?coord } OPTIONAL { ?venue wdt:P1083 ?capacity }
+  SERVICE wikibase:label { bd:serviceParam wikibase:language "en,mul,nl,fr,de,es,it,pt". }
+}
+```
+
+| B1 | D1 | E0 | F1 | I1 | N1 | P1 | SP1 |
+|---|---|---|---|---|---|---|---|
+| `Q216022` | `Q82595` | `Q9448` | `Q13394` | `Q15804` | `Q167541` | `Q182994` | `Q324867` |
+
+For `stadiums_extra.csv`, replace the three lines from `{ SELECT` to `} }` with
+`VALUES ?club { wd:Q162251 wd:Q157828 wd:Q653119 wd:Q1387855 wd:Q744353 }`.
+
+Wikidata changes all the time, so a later download can give other rows.
+
+### Loading
+
+First load the files of football-data.co.uk, because the teams come from there. Then:
+
+```bash
+./scripts/load_wikidata.sh
+```
+
+Print the numbers below again:
+
+```bash
+docker compose exec -T db psql -X -U postgres -d xedge < scripts/extra_sources_report.sql
+```
+
+### Result
+
+The files have 483 lines. They also contain clubs that are not in our leagues, and stadiums that a club has left. 212 of
+the 220 teams get a stadium. `stadiums` has 208 rows, because 4 stadiums are shared by two teams.
+
+| League | Matches | Home team has a stadium | Percentage |
+|---|---|---|---|
+| B1 Belgian Pro League | 2,085 | 1,949 | 93.5% |
+| P1 Primeira Liga | 2,142 | 1,972 | 92.1% |
+| The other 6 leagues | 14,527 | 14,527 | 100% |
+| **Total** | **18,754** | **18,448** | **98.4%** |
+
+### Known gaps in the stadiums
+
+**Eight teams have no stadium.** Their `stadium_id` is `NULL`.
+
+| Team | Home matches | Reason |
+|---|---|---|
+| Alverca, AVS, Casa Pia, RAAL La Louviere | 137 | Not in the files |
+| Belenenses | 51 | Our matches are from the company that split off from the club in 2018. The files only have the original club |
+| RWD Molenbeek, Seraing | 52 | The files only have an older club with almost the same name, which no longer exists |
+| Oostende | 66 | The stadium has no coordinates |
+
+**Seven stadiums have no capacity.** Wikidata gives several values and does not say which one is right:
+
+| Stadium | Capacities in Wikidata |
+|---|---|
+| GelreDome | 21000, 41000 |
+| Merkur Spiel-Arena | 9917, 51500, 54600, 66500 |
+| Stade du Moustoir | 18500, 18970, 19010 |
+| Stade Gabriel Montpied | 9190, 11980 |
+| Stade Océane | 25178, 33000 |
+| Stadio Ezio Scida | 16108, 16640 |
+| Volksparkstadion | 51500, 57000 |
+
+**A team has one stadium: the one it uses now.** Matches from before a move show the new stadium. Barcelona, for example,
+has Camp Nou, although it played somewhere else from 2023 to 2025. Everton only has its new stadium in Wikidata.
+
+## Elo ratings
+
+Elo is a number for the strength of a team. After every match, the winner takes points from the loser. A surprising
+result moves more points than an expected one. The ratings are calculated from `matches`, so there is nothing to
+download. Calculate them again after every load of matches, which takes about 1 second:
+
+```bash
+docker compose exec -T db psql -X -U postgres -d xedge -c "CALL calculate_elo()"
+```
+
+There are 37,780 ratings: 2 new ones after each of the 18,754 matches, plus 272 start ratings. Every match has a rating
+from before the match for both teams.
+
+Two limits:
+
+- **Ratings of different leagues cannot be compared**, because the data has no matches between leagues.
+- **The first season is less reliable**, because all teams start equal.
+
+The rules and the settings are explained in [`design.md`](design.md#elo-ratings).

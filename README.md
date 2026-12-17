@@ -1,7 +1,7 @@
 # xEdge database
 
-PostgreSQL database with historical football results, statistics and odds for 8 European
-leagues (seasons 2019/20 to 2025/26). Project for the Data Management course.
+PostgreSQL database with historical football results, statistics, odds, stadiums and Elo ratings for
+8 European leagues (seasons 2019/20 to 2025/26). Project for the Data Management course.
 
 > Work in progress.
 
@@ -18,10 +18,13 @@ docker compose up -d --wait
 ./scripts/reset_db.sh       # builds the database from zero (deletes all data)
 ```
 
-Place the CSV files in `data/raw/football-data/` as described in [`docs/dataset.md`](docs/dataset.md), then load them:
+Place the CSV files in `data/raw/football-data/` and `data/raw/wikidata/` as described in
+[`docs/dataset.md`](docs/dataset.md). Then load them and calculate the Elo ratings, in this order:
 
 ```bash
 ./scripts/load_football_data.sh
+./scripts/load_wikidata.sh
+docker compose exec -T db psql -X -U postgres -d xedge -c "CALL calculate_elo()"
 ```
 
 Connect to the database:
@@ -43,11 +46,12 @@ Every test runs in a transaction that is rolled back, so no test data stays behi
 | Folder | Content |
 |---|---|
 | `sql/` | Numbered SQL files, run in order |
-| `scripts/` | Scripts to rebuild, load and test the database, and a report on the data |
-| `tests/` | SQL tests that check whether the database refuses bad data and imports correctly |
+| `scripts/` | Scripts to rebuild, load and test the database, and reports on the data |
+| `tests/` | SQL tests that check whether the database refuses bad data, and imports and calculates correctly |
 | `docs/` | Design of the database, description of the dataset and the sources used |
 
 ## Data
 
-The source data comes from [football-data.co.uk](https://www.football-data.co.uk/) and is not in this
-repository: it is not redistributed.
+The results, statistics and odds come from [football-data.co.uk](https://www.football-data.co.uk/). The stadiums come
+from [Wikidata](https://www.wikidata.org/), available under CC0. The CSV files are not in this repository. All sources
+are listed in [`docs/sources.md`](docs/sources.md).
