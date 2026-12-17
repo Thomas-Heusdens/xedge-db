@@ -39,3 +39,6 @@ INSERT INTO data_sources (code, name)
 VALUES ('football-data', 'football-data.co.uk'),
        ('wikidata',      'Wikidata'),
        ('elo',           'Own Elo rating, calculated from matches');
+
+INSERT INTO model_versions (name, description)
+VALUES ('v0', 'Baseline: how often each outcome happened in the earlier seasons of the same league');

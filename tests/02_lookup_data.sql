@@ -35,6 +35,10 @@ BEGIN
         SELECT 'data_sources',
                (SELECT string_agg(code, ' ' ORDER BY code COLLATE "C") FROM data_sources),
                'elo football-data wikidata'
+        UNION ALL
+        SELECT 'model_versions',
+               (SELECT string_agg(name, ' ' ORDER BY name COLLATE "C") FROM model_versions),
+               'v0'
     LOOP
         -- IS DISTINCT FROM also sees a difference when the actual list is NULL (empty table)
         IF list.actual IS DISTINCT FROM list.expected THEN
