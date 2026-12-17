@@ -214,4 +214,18 @@ BEGIN
 END;
 $$;
 
+-- One statement changes both matches: the first score is corrected to 0-1, the second match ends 0-0
+UPDATE matches m SET home_goals = 0, away_goals = CASE WHEN m.match_date = '2099-08-01' THEN 1 ELSE 0 END
+FROM competitions c
+WHERE c.competition_id = m.competition_id AND c.code = 'TEST';
+CALL pg_temp.must_be_settled('2099-08-01', 'H false 0.64; D false 0.09; A true 0.81; O false 0.3025; U true 0.3025');
+CALL pg_temp.must_be_settled('2099-08-08', 'H false 0.36; D true 0.49; A false 0.01; O false 0.3025; U true 0.3025');
+
+-- The score is removed again, for example because the match must be replayed
+UPDATE matches m SET home_goals = NULL, away_goals = NULL
+FROM competitions c
+WHERE c.competition_id = m.competition_id AND c.code = 'TEST' AND m.match_date = '2099-08-08';
+CALL pg_temp.must_be_settled('2099-08-08', 'H unknown; D unknown; A unknown; O unknown; U unknown');
+CALL pg_temp.must_be_settled('2099-08-01', 'H false 0.64; D false 0.09; A true 0.81; O false 0.3025; U true 0.3025');
+
 ROLLBACK;

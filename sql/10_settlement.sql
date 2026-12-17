@@ -46,3 +46,24 @@ BEFORE INSERT OR UPDATE ON predictions
 FOR EACH ROW EXECUTE FUNCTION settle_prediction();
 
 COMMENT ON TRIGGER trg_predictions_settle ON predictions IS 'Settles every prediction when it is written, also when the match was already played';
+
+-- Runs for every match whose final score changed. It calculates nothing itself: the update makes
+-- trg_predictions_settle run, so the rule exists only once.
+CREATE FUNCTION settle_match_predictions() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    UPDATE predictions SET probability = probability WHERE match_id = NEW.match_id;
+    RETURN NULL;     -- an AFTER trigger cannot change the row any more, so this value is ignored
+END;
+$$;
+
+COMMENT ON FUNCTION settle_match_predictions() IS 'Trigger function: settles all predictions of a match again';
+
+-- AFTER, because settle_prediction reads the score from matches, where it must already be the new one
+CREATE TRIGGER trg_matches_settle_predictions
+AFTER UPDATE OF home_goals, away_goals ON matches
+FOR EACH ROW
+WHEN (OLD.home_goals IS DISTINCT FROM NEW.home_goals OR OLD.away_goals IS DISTINCT FROM NEW.away_goals)
+EXECUTE FUNCTION settle_match_predictions();
+
+COMMENT ON TRIGGER trg_matches_settle_predictions ON matches IS 'Settles the predictions of a match when it gets a final score, and again when the score is corrected';
