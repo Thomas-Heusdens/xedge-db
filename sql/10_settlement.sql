@@ -18,3 +18,31 @@ END;
 $$;
 
 COMMENT ON FUNCTION did_outcome_occur(text, text, integer, integer) IS 'Did this outcome happen with this final score? NULL when the match is not played yet';
+
+-- Runs for every prediction, just before the row is written. Values that the user fills in for
+-- outcome_occurred and brier_score are replaced, so they always follow from the score.
+CREATE FUNCTION settle_prediction() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    -- A match or outcome that does not exist gives no row and so NULL. The foreign key then refuses it
+    SELECT did_outcome_occur(mk.code, o.outcome_code, m.home_goals, m.away_goals)
+    INTO NEW.outcome_occurred
+    FROM matches m
+    CROSS JOIN outcomes o
+    JOIN markets mk ON mk.market_id = o.market_id
+    WHERE m.match_id = NEW.match_id
+      AND o.market_id = NEW.market_id AND o.outcome_code = NEW.outcome_code;
+
+    -- As a number, true is 1 and false is 0. NULL stays NULL
+    NEW.brier_score := (NEW.probability - NEW.outcome_occurred::integer) ^ 2;
+    RETURN NEW;
+END;
+$$;
+
+COMMENT ON FUNCTION settle_prediction() IS 'Trigger function: fills in outcome_occurred and brier_score of a prediction from the score of its match';
+
+CREATE TRIGGER trg_predictions_settle
+BEFORE INSERT OR UPDATE ON predictions
+FOR EACH ROW EXECUTE FUNCTION settle_prediction();
+
+COMMENT ON TRIGGER trg_predictions_settle ON predictions IS 'Settles every prediction when it is written, also when the match was already played';

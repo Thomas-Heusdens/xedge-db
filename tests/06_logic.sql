@@ -133,4 +133,85 @@ BEGIN
 END;
 $$;
 
+-- --- Settling predictions --------------------------------------------------------
+
+INSERT INTO competitions (code, name, country) VALUES ('TEST', 'Test League', 'Testland');
+INSERT INTO seasons (start_year) VALUES (2098), (2099);
+INSERT INTO teams (name) VALUES ('Test A'), ('Test B');
+INSERT INTO model_versions (name, description) VALUES ('test', 'Test model');
+
+-- One match that is played and one that is not
+INSERT INTO matches (competition_id, season_id, home_team_id, away_team_id, match_date, home_goals, away_goals)
+SELECT c.competition_id, s.season_id, h.team_id, a.team_id, m.match_date, m.home_goals, m.away_goals
+FROM (VALUES
+    (DATE '2099-08-01', 2,    1),
+    (DATE '2099-08-08', NULL, NULL)
+) AS m (match_date, home_goals, away_goals)
+JOIN competitions c ON c.code = 'TEST'
+JOIN seasons s ON s.start_year = 2099
+JOIN teams h ON h.name = 'Test A'
+JOIN teams a ON a.name = 'Test B';
+
+-- Both matches get the same predictions. The settled values are wrong on purpose: the trigger must replace them
+INSERT INTO predictions (match_id, market_id, outcome_code, model_version_id, probability, outcome_occurred, brier_score)
+SELECT m.match_id, mk.market_id, p.outcome_code, v.model_version_id, p.probability, p.outcome_code = 'A', 0.99
+FROM (VALUES ('1X2', 'H', 0.6), ('1X2', 'D', 0.3), ('1X2', 'A', 0.1), ('OU25', 'O', 0.55), ('OU25', 'U', 0.45))
+     AS p (market_code, outcome_code, probability)
+JOIN markets mk ON mk.code = p.market_code
+JOIN model_versions v ON v.name = 'test'
+JOIN matches m ON m.match_date IN ('2099-08-01', '2099-08-08')
+JOIN competitions c ON c.competition_id = m.competition_id AND c.code = 'TEST';
+
+-- The settled predictions of one test match as text, for example 'H true 0.16; D false 0.09'
+CREATE FUNCTION pg_temp.settled(p_match_date date) RETURNS text
+LANGUAGE sql AS $$
+    SELECT string_agg(concat_ws(' ', p.outcome_code, coalesce(p.outcome_occurred::text, 'unknown'),
+                                trim_scale(p.brier_score)), '; '
+                      ORDER BY array_position(ARRAY['H', 'D', 'A', 'O', 'U'], p.outcome_code))
+    FROM predictions p
+    JOIN matches m ON m.match_id = p.match_id
+    JOIN competitions c ON c.competition_id = m.competition_id
+    JOIN model_versions v ON v.model_version_id = p.model_version_id
+    WHERE c.code = 'TEST' AND v.name = 'test' AND m.match_date = p_match_date;
+$$;
+
+CREATE PROCEDURE pg_temp.must_be_settled(p_match_date date, p_expected text)
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF pg_temp.settled(p_match_date) IS DISTINCT FROM p_expected THEN
+        RAISE EXCEPTION 'match of %: expected % but got %', p_match_date, p_expected, pg_temp.settled(p_match_date);
+    END IF;
+END;
+$$;
+
+-- 2-1: (0.6 - 1)^2 = 0.16, 0.3^2 = 0.09, 0.1^2 = 0.01, (0.55 - 1)^2 = 0.2025, 0.45^2 = 0.2025
+CALL pg_temp.must_be_settled('2099-08-01', 'H true 0.16; D false 0.09; A false 0.01; O true 0.2025; U false 0.2025');
+CALL pg_temp.must_be_settled('2099-08-08', 'H unknown; D unknown; A unknown; O unknown; U unknown');
+
+-- Another probability gives another score: (0.8 - 1)^2 = 0.04. A user cannot change the settled values
+UPDATE predictions p SET probability = 0.8, outcome_occurred = false, brier_score = 0
+FROM matches m
+WHERE m.match_id = p.match_id AND m.match_date = '2099-08-01' AND p.outcome_code = 'H'
+  AND p.model_version_id = (SELECT model_version_id FROM model_versions WHERE name = 'test');
+CALL pg_temp.must_be_settled('2099-08-01', 'H true 0.04; D false 0.09; A false 0.01; O true 0.2025; U false 0.2025');
+
+-- An outcome of another market is still refused by the foreign key, not by the trigger
+DO $$
+DECLARE
+    v_refused boolean := false;
+BEGIN
+    BEGIN
+        INSERT INTO predictions (match_id, market_id, outcome_code, model_version_id, probability)
+        SELECT m.match_id, mk.market_id, 'O', v.model_version_id, 0.5
+        FROM matches m, markets mk, model_versions v
+        WHERE m.match_date = '2099-08-08' AND mk.code = '1X2' AND v.name = 'test';
+    EXCEPTION WHEN foreign_key_violation THEN
+        v_refused := true;
+    END;
+    IF NOT v_refused THEN
+        RAISE EXCEPTION 'over 2.5 was accepted in the market 1X2';
+    END IF;
+END;
+$$;
+
 ROLLBACK;

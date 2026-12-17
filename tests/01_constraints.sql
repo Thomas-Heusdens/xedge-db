@@ -198,6 +198,10 @@ CALL pg_temp.must_fail('chk_team_ratings_rating', $$UPDATE team_ratings SET rati
 INSERT INTO model_versions (model_version_id, name, description) OVERRIDING SYSTEM VALUE
 VALUES (-1, 'test', 'Test model');
 
+-- The trigger would replace the wrong values below before a constraint sees them. It is switched off
+-- only inside this transaction, and tests/06_logic.sql tests the trigger itself
+ALTER TABLE predictions DISABLE TRIGGER trg_predictions_settle;
+
 -- Not settled yet with probability 0, and settled with probability 1
 INSERT INTO predictions (match_id, market_id, outcome_code, model_version_id, probability, outcome_occurred, brier_score)
 VALUES (-3, -1, 'X', -1, 0, NULL, NULL), (-1, -1, 'X', -1, 1, true, 0);
