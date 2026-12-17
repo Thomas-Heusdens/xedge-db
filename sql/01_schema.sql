@@ -143,7 +143,7 @@ CREATE TABLE odds_sources (
     CONSTRAINT uq_odds_sources_code UNIQUE (code)
 );
 
-COMMENT ON TABLE odds_sources IS 'Where an odd comes from: a bookmaker, a betting exchange, or the market average or maximum';
+COMMENT ON TABLE odds_sources IS 'Where an odd comes from: a bookmaker, an exchange, or the market average or maximum';
 COMMENT ON COLUMN odds_sources.code IS 'Column prefix used by football-data.co.uk, e.g. B365 or Avg';
 
 CREATE TABLE markets (
@@ -154,7 +154,7 @@ CREATE TABLE markets (
     CONSTRAINT uq_markets_code UNIQUE (code)
 );
 
-COMMENT ON TABLE markets IS 'Types of bets, e.g. 1X2 or over/under 2.5 goals';
+COMMENT ON TABLE markets IS 'What an odd or a prediction is about, e.g. the full-time result (1X2) or over/under 2.5 goals';
 
 CREATE TABLE outcomes (
     market_id    smallint NOT NULL,
@@ -184,7 +184,7 @@ CREATE TABLE odds (
 
 COMMENT ON TABLE odds IS 'One row per odd. The primary key blocks duplicate odds';
 COMMENT ON COLUMN odds.is_closing IS 'True for the last odd before kick-off, false for the earlier pre-match odd';
-COMMENT ON COLUMN odds.odd IS 'Decimal odd: payout per 1 unit staked, so always higher than 1';
+COMMENT ON COLUMN odds.odd IS 'Decimal odd, always higher than 1. 1 divided by the odd is the probability according to the source, with its margin still included';
 
 -- ---------------------------------------------------------------------------
 -- Data sources, team aliases and ratings
@@ -264,7 +264,7 @@ COMMENT ON COLUMN predictions.outcome_occurred IS 'Did this outcome happen? Empt
 COMMENT ON COLUMN predictions.brier_score IS 'Squared error: (probability - 1)^2 if the outcome happened, probability^2 if not. Lower is better. Stored on purpose, like outcome_occurred';
 
 -- ---------------------------------------------------------------------------
--- Users, followed matches and bets (designed now, empty until the web app exists)
+-- Users and followed matches (designed now, empty until the web app exists)
 -- ---------------------------------------------------------------------------
 
 CREATE TABLE app_users (
@@ -290,23 +290,3 @@ CREATE TABLE followed_matches (
 );
 
 COMMENT ON TABLE followed_matches IS 'Which user follows which match. Deleted together with the user';
-
-CREATE TABLE bets (
-    bet_id       integer GENERATED ALWAYS AS IDENTITY,
-    user_id      integer NOT NULL,
-    match_id     integer NOT NULL,
-    market_id    smallint NOT NULL,
-    outcome_code text NOT NULL,
-    stake        numeric(10,2) NOT NULL,
-    odd          numeric(6,2) NOT NULL,
-    placed_at    timestamptz NOT NULL DEFAULT now(),
-    CONSTRAINT pk_bets_bet_id PRIMARY KEY (bet_id),
-    CONSTRAINT fk_bets_user_id FOREIGN KEY (user_id) REFERENCES app_users (user_id) ON DELETE CASCADE,
-    CONSTRAINT fk_bets_match_id FOREIGN KEY (match_id) REFERENCES matches (match_id),
-    CONSTRAINT fk_bets_outcome FOREIGN KEY (market_id, outcome_code) REFERENCES outcomes (market_id, outcome_code),
-    CONSTRAINT chk_bets_stake CHECK (stake > 0),
-    CONSTRAINT chk_bets_odd CHECK (odd > 1)
-);
-
-COMMENT ON TABLE bets IS 'Bets a user tracks in the app. Deleted together with the user';
-COMMENT ON COLUMN bets.odd IS 'The odd the user really got, which can differ from every odd in the odds table';
