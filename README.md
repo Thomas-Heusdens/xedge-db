@@ -1,7 +1,8 @@
 # xEdge database
 
 PostgreSQL database with historical football results, statistics, odds, stadiums and Elo ratings for
-8 European leagues (seasons 2019/20 to 2025/26). Project for the Data Management course.
+8 European leagues (seasons 2019/20 to 2025/26), and the predictions of a simple baseline model.
+Project for the Data Management course.
 
 > Work in progress.
 
@@ -19,12 +20,14 @@ docker compose up -d --wait
 ```
 
 Place the CSV files in `data/raw/football-data/` and `data/raw/wikidata/` as described in
-[`docs/dataset.md`](docs/dataset.md). Then load them and calculate the Elo ratings, in this order:
+[`docs/dataset.md`](docs/dataset.md). Then load them, and calculate the Elo ratings and the
+baseline predictions, in this order:
 
 ```bash
 ./scripts/load_football_data.sh
 ./scripts/load_wikidata.sh
 docker compose exec -T db psql -X -U postgres -d xedge -c "CALL calculate_elo()"
+docker compose exec -T db psql -X -U postgres -d xedge -c "CALL compute_baseline_v0()"
 ```
 
 Connect to the database:
