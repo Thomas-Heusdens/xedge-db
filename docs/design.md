@@ -118,6 +118,82 @@ Without `rejected_values` nobody could tell whether a missing odd was refused or
 The import uses `ON CONFLICT DO NOTHING`: a row that already exists is left alone, so a second run changes nothing. The
 downside is that a correction in the source is not picked up. In that case the database is rebuilt and loaded again.
 
+## Stadiums: linking a second source
+
+```
+CSV files  ->  staging.wikidata_stadiums  ->  stadiums  ->  teams.stadium_id
+               staging.wikidata_clubs     ->  team_aliases
+```
+
+[`load_wikidata.sh`](../scripts/load_wikidata.sh) loads the files, and the procedure `import_stadiums` in
+[`07_import_stadiums.sql`](../sql/07_import_stadiums.sql) fills the real tables. All files are one transaction, because
+the procedure handles all clubs at once.
+
+### Linking clubs by Q-ID
+
+`Ath Bilbao` is called `Athletic Club` in Wikidata, so names cannot be compared. `staging.wikidata_clubs` is a list,
+written by hand, with the Wikidata Q-ID of each team. A name would not be safe: there are two clubs called
+`FC Augsburg` in the files.
+
+This list does have rules, unlike the tables with delivered lines. A delivered file can contain anything, but a mistake in
+our own list must give an error immediately.
+
+A Q-ID is only used for exactly the same club, not for an older club that played in the same stadium. Otherwise
+`team_aliases` would say something that is not true.
+
+### One stadium per team
+
+Wikidata gives several stadiums for 26 of our teams. The view `staging.v_club_stadiums` chooses one:
+
+1. Drop the stadiums that the team has left, and the ones without coordinates.
+2. If there are still several, take the one with the highest capacity. Only Freiburg and Athletic Bilbao need this.
+
+### Several capacities
+
+When Wikidata gives several capacities for one stadium, the capacity stays `NULL`. Taking the highest or the lowest one
+would be a guess that looks like a fact. The original values stay in staging and are listed by
+[`extra_sources_report.sql`](../scripts/extra_sources_report.sql).
+
+## Elo ratings
+
+The function `elo_expected_score` and the procedure `calculate_elo` are in [`08_elo.sql`](../sql/08_elo.sql). There is no
+staging, because the input is `matches`, which is already checked.
+
+```
+expected score of the home team = 1 / (1 + 10 ^ ((away rating - home rating - 40) / 400))
+change                          = 20 x (real score - expected score)
+```
+
+A win is 1, a draw 0.5 and a loss 0. What the home team wins, the away team loses.
+
+### Settings
+
+Each setting was compared on our own matches from 2020/21 on. 2019/20 is left out, because all teams start equal there.
+The error is the average of (real score - expected score) squared, so lower is better. Always predicting the average
+gives 0.1841.
+
+| Setting | Value | Why |
+|---|---|---|
+| Start rating | 1500 | A common choice. Only the difference between two teams counts |
+| Speed of change (K) | 20 | Error 0.1533. With 5 it is 0.1586, with 60 it is 0.1584 |
+| Home advantage | 40 | Home teams score 0.557 on average, which equals 40 points. Without it the error is 0.1565 |
+| Start rating of a team that joins later | 1400 | Error 0.1533. With 1500 it is 0.1539, with 1300 it is 0.1549 |
+
+A team joins later when it did not play in our leagues in the season before. That is also true for a team that comes
+back. Nothing is known about the time it was away, so it starts again at 1400.
+
+### Only ratings from before the match
+
+The new ratings count from the day after the match. The rating for a match is the last one with
+`valid_from <= match_date`, so a match never uses its own result. Otherwise the prediction would already know the
+answer: the error over all matches would go from 0.1555 to 0.1396. That looks better, but it is impossible before
+kick-off.
+
+### Always from zero
+
+`calculate_elo` deletes the old Elo ratings and calculates all of them again. One corrected match changes every rating
+after it, so adding new ratings to the old ones could be wrong.
+
 ## Keys
 
 - **Tables that other tables point to** mostly have their own number (`GENERATED ALWAYS AS IDENTITY`). PostgreSQL
@@ -159,6 +235,12 @@ Everything runs in one transaction that is rolled back.
 
 [`tests/03_import.sql`](../tests/03_import.sql) imports made-up matches. It checks all 40 odds columns, a second run that
 changes nothing, and files that must be refused without leaving anything behind.
+
+[`tests/04_stadiums.sql`](../tests/04_stadiums.sql) imports made-up clubs: one that moved, one that came back, two that
+share a stadium and some without a usable stadium.
+
+[`tests/05_elo.sql`](../tests/05_elo.sql) compares the expected scores and the ratings of a few made-up matches with
+values that were calculated outside the database.
 
 ```bash
 ./scripts/run_tests.sh
