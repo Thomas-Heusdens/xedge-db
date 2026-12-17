@@ -32,10 +32,9 @@ BEGIN
                (SELECT string_agg(code, ' ' ORDER BY code COLLATE "C") FROM odds_sources),
                'Avg B365 BFE Max'
         UNION ALL
-        -- Other data sources may be added later, so only this one is checked
         SELECT 'data_sources',
-               (SELECT code FROM data_sources WHERE code = 'football-data'),
-               'football-data'
+               (SELECT string_agg(code, ' ' ORDER BY code COLLATE "C") FROM data_sources),
+               'elo football-data wikidata'
     LOOP
         -- IS DISTINCT FROM also sees a difference when the actual list is NULL (empty table)
         IF list.actual IS DISTINCT FROM list.expected THEN
