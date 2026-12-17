@@ -1,4 +1,5 @@
--- Tests for sql/09_probability.sql and sql/10_settlement.sql. The expected values were calculated by hand.
+-- Tests for sql/09_probability.sql, sql/10_settlement.sql and sql/11_baseline.sql. The expected values were
+-- calculated by hand.
 
 BEGIN;
 
@@ -227,5 +228,87 @@ FROM competitions c
 WHERE c.competition_id = m.competition_id AND c.code = 'TEST' AND m.match_date = '2099-08-08';
 CALL pg_temp.must_be_settled('2099-08-08', 'H unknown; D unknown; A unknown; O unknown; U unknown');
 CALL pg_temp.must_be_settled('2099-08-01', 'H false 0.64; D false 0.09; A true 0.81; O false 0.3025; U true 0.3025');
+
+-- --- compute_baseline_v0 ---------------------------------------------------------
+
+INSERT INTO competitions (code, name, country) VALUES ('TEST2', 'Second Test League', 'Testland');
+INSERT INTO seasons (start_year) VALUES (2097);
+
+INSERT INTO matches (competition_id, season_id, home_team_id, away_team_id, match_date, home_goals, away_goals)
+SELECT c.competition_id, s.season_id, h.team_id, a.team_id, m.match_date, m.home_goals, m.away_goals
+FROM (VALUES
+    ('TEST2', 2097, DATE '2097-08-01', 2,    1),        -- H, over
+    ('TEST2', 2097, DATE '2097-08-08', 0,    0),        -- D, under
+    ('TEST2', 2098, DATE '2098-08-01', 1,    0),        -- H, under
+    ('TEST2', 2098, DATE '2098-08-08', 0,    3),        -- A, over
+    ('TEST2', 2098, DATE '2098-08-15', 1,    2),        -- A, over
+    ('TEST2', 2098, DATE '2098-08-22', NULL, NULL),     -- not played, so it does not count
+    ('TEST2', 2099, DATE '2099-09-01', 4,    4),
+    ('TEST',  2097, DATE '2097-09-01', 5,    0)         -- another league, so it does not count either
+) AS m (league, start_year, match_date, home_goals, away_goals)
+JOIN competitions c ON c.code = m.league
+JOIN seasons s ON s.start_year = m.start_year
+JOIN teams h ON h.name = 'Test A'
+JOIN teams a ON a.name = 'Test B';
+
+-- The v0 probabilities of one match in the second test league as text, NULL when there are none
+CREATE FUNCTION pg_temp.baseline(p_match_date date) RETURNS text
+LANGUAGE sql AS $$
+    SELECT string_agg(p.outcome_code || ' ' || trim_scale(p.probability), '; '
+                      ORDER BY array_position(ARRAY['H', 'D', 'A', 'O', 'U'], p.outcome_code))
+    FROM predictions p
+    JOIN matches m ON m.match_id = p.match_id
+    JOIN competitions c ON c.competition_id = m.competition_id
+    JOIN model_versions v ON v.model_version_id = p.model_version_id
+    WHERE c.code = 'TEST2' AND v.name = 'v0' AND m.match_date = p_match_date;
+$$;
+
+CREATE PROCEDURE pg_temp.must_be_baseline(p_match_date date, p_expected text)
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF pg_temp.baseline(p_match_date) IS DISTINCT FROM p_expected THEN
+        RAISE EXCEPTION 'baseline of %: expected % but got %', p_match_date, p_expected, pg_temp.baseline(p_match_date);
+    END IF;
+END;
+$$;
+
+-- Called twice: the second call must replace the rows of the first one
+CALL compute_baseline_v0();
+CALL compute_baseline_v0();
+
+-- The first season has nothing to look back on
+CALL pg_temp.must_be_baseline('2097-08-01', NULL);
+-- From 2 matches, also for the match that is not played yet
+CALL pg_temp.must_be_baseline('2098-08-01', 'H 0.5; D 0.5; A 0; O 0.5; U 0.5');
+CALL pg_temp.must_be_baseline('2098-08-22', 'H 0.5; D 0.5; A 0; O 0.5; U 0.5');
+-- From 2 + 3 = 5 matches, and not the average of two percentages: that would give H 0.41667
+CALL pg_temp.must_be_baseline('2099-09-01', 'H 0.4; D 0.2; A 0.4; O 0.6; U 0.4');
+
+-- The predictions of another model are left alone
+CALL pg_temp.must_be_settled('2099-08-01', 'H false 0.64; D false 0.09; A true 0.81; O false 0.3025; U true 0.3025');
+
+-- A corrected score counts after the next call: 0-0 becomes 1-0
+UPDATE matches m SET home_goals = 1
+FROM competitions c
+WHERE c.competition_id = m.competition_id AND c.code = 'TEST2' AND m.match_date = '2097-08-08';
+CALL compute_baseline_v0();
+CALL pg_temp.must_be_baseline('2098-08-01', 'H 1; D 0; A 0; O 0.5; U 0.5');
+
+-- In real and made-up data: all probabilities of a market add up to 1, apart from rounding to 5 decimals,
+-- and a prediction is settled exactly when its match is played
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM predictions p JOIN model_versions v ON v.model_version_id = p.model_version_id
+               WHERE v.name = 'v0'
+               GROUP BY p.match_id, p.market_id
+               HAVING abs(sum(p.probability) - 1) > 0.00002) THEN
+        RAISE EXCEPTION 'the probabilities of a market do not add up to 1';
+    END IF;
+    IF EXISTS (SELECT 1 FROM predictions p JOIN matches m ON m.match_id = p.match_id
+               WHERE (p.brier_score IS NULL) <> (m.home_goals IS NULL)) THEN
+        RAISE EXCEPTION 'a played match has predictions that are not settled, or the other way around';
+    END IF;
+END;
+$$;
 
 ROLLBACK;
