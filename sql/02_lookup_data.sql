@@ -36,4 +36,6 @@ VALUES ('B365', 'Bet365'),
        ('Max',  'Market maximum');
 
 INSERT INTO data_sources (code, name)
-VALUES ('football-data', 'football-data.co.uk');
+VALUES ('football-data', 'football-data.co.uk'),
+       ('wikidata',      'Wikidata'),
+       ('elo',           'Own Elo rating, calculated from matches');
