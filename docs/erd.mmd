@@ -20,9 +20,6 @@ erDiagram
   model_versions ||--o{ predictions : "makes"
   app_users ||--o{ followed_matches : "follows"
   matches ||--o{ followed_matches : "is followed"
-  app_users ||--o{ bets : "places"
-  matches ||--o{ bets : "has"
-  outcomes ||--o{ bets : "is chosen"
 
   competitions {
     smallint competition_id PK
@@ -135,14 +132,4 @@ erDiagram
     integer user_id PK, FK
     integer match_id PK, FK
     timestamptz followed_at
-  }
-  bets {
-    integer bet_id PK
-    integer user_id FK
-    integer match_id FK
-    smallint market_id FK
-    text outcome_code FK
-    numeric stake
-    numeric odd
-    timestamptz placed_at
   }

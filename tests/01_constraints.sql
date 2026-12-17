@@ -218,13 +218,11 @@ CALL pg_temp.must_fail('chk_predictions_probability', $$UPDATE predictions SET p
 CALL pg_temp.must_fail('chk_predictions_brier_score', $$UPDATE predictions SET brier_score = 1.1 WHERE match_id = -1$$);
 CALL pg_temp.must_fail('chk_predictions_settled', $$UPDATE predictions SET outcome_occurred = true WHERE match_id = -3$$);
 
--- --- Users, followed matches and bets ----------------------------------------
+-- --- Users and followed matches ----------------------------------------------
 
 INSERT INTO app_users (user_id, email, display_name) OVERRIDING SYSTEM VALUE
 VALUES (-1, 'one@example.test', 'User one'), (-2, 'two@example.test', 'User two');
 INSERT INTO followed_matches (user_id, match_id) VALUES (-1, -1), (-2, -1);
-INSERT INTO bets (bet_id, user_id, match_id, market_id, outcome_code, stake, odd) OVERRIDING SYSTEM VALUE
-VALUES (-1, -1, -1, -1, 'X', 5, 1.85), (-2, -2, -1, -1, 'X', 0.01, 1.01);
 
 CALL pg_temp.must_fail('pk_app_users_user_id',
     $$INSERT INTO app_users (user_id, email, display_name) OVERRIDING SYSTEM VALUE VALUES (-1, 'three@example.test', 'x')$$);
@@ -234,21 +232,13 @@ CALL pg_temp.must_fail('chk_app_users_email', $$INSERT INTO app_users (email, di
 CALL pg_temp.must_fail('pk_followed_matches_user_match', $$INSERT INTO followed_matches (user_id, match_id) VALUES (-1, -1)$$);
 CALL pg_temp.must_fail('fk_followed_matches_user_id', $$INSERT INTO followed_matches (user_id, match_id) VALUES (-99, -1)$$);
 CALL pg_temp.must_fail('fk_followed_matches_match_id', $$INSERT INTO followed_matches (user_id, match_id) VALUES (-1, -99)$$);
-CALL pg_temp.must_fail('pk_bets_bet_id',
-    $$INSERT INTO bets (bet_id, user_id, match_id, market_id, outcome_code, stake, odd) OVERRIDING SYSTEM VALUE VALUES (-1, -1, -1, -1, 'X', 5, 2)$$);
-CALL pg_temp.must_fail('fk_bets_user_id', $$UPDATE bets SET user_id = -99 WHERE bet_id = -1$$);
-CALL pg_temp.must_fail('fk_bets_match_id', $$UPDATE bets SET match_id = -99 WHERE bet_id = -1$$);
-CALL pg_temp.must_fail('fk_bets_outcome', $$UPDATE bets SET outcome_code = 'Y' WHERE bet_id = -1$$);
-CALL pg_temp.must_fail('chk_bets_stake', $$UPDATE bets SET stake = 0 WHERE bet_id = -1$$);
-CALL pg_temp.must_fail('chk_bets_odd', $$UPDATE bets SET odd = 1 WHERE bet_id = -1$$);
 
 -- Deleting a user also deletes that user's rows, and nobody else's
 DO $$
 BEGIN
     DELETE FROM app_users WHERE user_id = -2;
-    ASSERT NOT EXISTS (SELECT 1 FROM bets WHERE user_id = -2), 'bets of a deleted user must be gone';
     ASSERT NOT EXISTS (SELECT 1 FROM followed_matches WHERE user_id = -2), 'followed matches of a deleted user must be gone';
-    ASSERT EXISTS (SELECT 1 FROM bets WHERE user_id = -1), 'bets of another user must stay';
+    ASSERT EXISTS (SELECT 1 FROM followed_matches WHERE user_id = -1), 'followed matches of another user must stay';
 END;
 $$;
 

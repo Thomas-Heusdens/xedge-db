@@ -16,7 +16,7 @@ The full structure is in [`sql/01_schema.sql`](../sql/01_schema.sql). The diagra
 | Odds | `odds_sources`, `markets`, `outcomes`, `odds` | One row per odd |
 | Sources | `data_sources`, `team_aliases`, `team_ratings` | Team names per source and the strength of a team (Elo) |
 | Predictions | `model_versions`, `predictions` | Probability per match, outcome and model version |
-| Users | `app_users`, `followed_matches`, `bets` | Designed, but empty until the web app exists |
+| Users | `app_users`, `followed_matches` | Designed, but empty until the web app exists |
 
 ## Normalisation
 
@@ -37,7 +37,7 @@ The downside is many more rows, about 614,000. That is why the indexes are measu
 ### An outcome belongs to a market
 
 The code `H` means nothing without the market `1X2`. That is why the key of `outcomes` is the combination
-(`market_id`, `outcome_code`). `odds`, `predictions` and `bets` point to that key with two columns. The database then
+(`market_id`, `outcome_code`). `odds` and `predictions` point to that key with two columns. The database then
 refuses an outcome that does not belong to the market, for example "over" in the market 1X2.
 
 ### The result is not stored
@@ -213,7 +213,7 @@ Every rule has a name, so an error message immediately says what is wrong.
 | Consistency within a row | A team does not play against itself; half-time goals are not higher than the final score |
 | All or nothing | Both final scores are filled in or neither; the same for coordinates |
 | References | An odd can only belong to a match, source and outcome that exist |
-| Deleting | Deleting a user also deletes that user's bets (`ON DELETE CASCADE`) |
+| Deleting | Deleting a user also deletes the matches that user follows (`ON DELETE CASCADE`) |
 
 A `CHECK` only refuses a row when the condition is false. With an empty value the answer is "unknown" and the row is
 accepted. Where a value is required, the column is therefore also `NOT NULL`.
@@ -228,7 +228,7 @@ accepted. Where a value is required, the column is therefore also `NOT NULL`.
 ## Tests
 
 [`tests/01_constraints.sql`](../tests/01_constraints.sql) tries a bad row for every rule and checks that exactly that
-rule refuses it: 78 constraints and 57 required columns. The test also fails when a constraint is added without a test.
+rule refuses it: 72 constraints and 50 required columns. The test also fails when a constraint is added without a test.
 Everything runs in one transaction that is rolled back.
 
 [`tests/02_lookup_data.sql`](../tests/02_lookup_data.sql) checks the fixed lists, such as the leagues and the markets.
