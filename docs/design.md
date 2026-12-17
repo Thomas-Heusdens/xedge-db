@@ -74,7 +74,7 @@ row already says, and then two periods could overlap.
 
 `outcome_occurred` and `brier_score` can be derived from the goals and the probability. They are stored anyway, so the
 track record does not have to calculate them again for all predictions every time. The risk is that they become wrong
-when a score changes. That is why a trigger will fill them in, not the user.
+when a score changes. That is why triggers fill them in, not the user. See [Settling predictions](#settling-predictions).
 
 ## Import: from CSV to tables
 
@@ -194,6 +194,65 @@ kick-off.
 `calculate_elo` deletes the old Elo ratings and calculates all of them again. One corrected match changes every rating
 after it, so adding new ratings to the old ones could be wrong.
 
+## From odds to probabilities
+
+The functions are in [`09_probability.sql`](../sql/09_probability.sql).
+
+`implied_probability` calculates `1 / odd`. Together, the outcomes of a market are then usually more than 1, because the
+source includes a margin. `remove_margin` divides each one by that total. Example: Anderlecht - Club Brugge, 3 May 2026,
+closing odds of Bet365.
+
+| Outcome | Odd | 1 / odd | Without margin |
+|---|---|---|---|
+| Home win | 4.75 | 0.2105 | 0.1968 |
+| Draw | 4.50 | 0.2222 | 0.2077 |
+| Away win | 1.57 | 0.6369 | 0.5954 |
+| Total | | 1.0697 | 1 |
+
+- **A market that is not complete gives `NULL`.** Two markets miss an odd. Dividing by the total of the other odds would
+  look right, but every probability would be too high.
+- **An odd of 1 or lower gives an error here, but `NULL` in `parse_odd`.** `parse_odd` reads a delivered file, where one
+  bad value may not stop the import. The odds in this function come from our own table, which already refuses such a value.
+- **The market maximum is not suited for a comparison.** It takes the highest odd of different bookmakers, so its total is
+  often below 1 and is not a margin.
+
+## Settling predictions
+
+Settling means: filling in whether the outcome happened, and the Brier score. That is the squared difference between the
+probability and what happened (1 or 0), so lower is better. The code is in
+[`10_settlement.sql`](../sql/10_settlement.sql).
+
+| Trigger | Fires | Does |
+|---|---|---|
+| `trg_predictions_settle` | Before a prediction is added or changed | Looks up the score and fills in both columns |
+| `trg_matches_settle_predictions` | After the final score of a match changed | Updates the predictions of that match, which makes the first trigger run |
+
+- **Two triggers are needed.** The baseline adds predictions for matches that already have a score. A trigger on `matches`
+  alone would never fire for them.
+- **The first one is a `BEFORE` trigger**, because only then can it still change the row. A value that a user fills in is
+  replaced.
+- **The second one is an `AFTER` trigger**, because the first one reads the score from `matches`, where it must already be
+  the new one.
+- **The rule exists once**, in the function `did_outcome_occur`. An outcome without a rule gives an error. With `NULL` its
+  predictions would look as if the match was never played.
+
+## Baseline model v0
+
+The procedure `compute_baseline_v0` in [`11_baseline.sql`](../sql/11_baseline.sql) fills `predictions`. The probability of
+an outcome is how often it happened in the **earlier** seasons of the same league. All matches of a league in one season
+get the same probabilities. It is simple on purpose: a real model has to do better than this.
+
+- **No look-ahead.** The season itself is never used, because its results are not known yet before the match.
+- **No predictions for 2019/20.** It is the first season, so there is nothing to look back on. That leaves 16,259 matches
+  x 5 outcomes = 81,295 predictions.
+- **All earlier seasons, not only the previous one.** The average Brier score is 0.22955 against 0.22968. The difference is
+  very small, but the probabilities are based on more matches.
+- **Always calculated from zero**, like Elo: one corrected score changes the predictions of all later seasons.
+- **No loop.** Elo needs the ratings after one match before it can do the next one. Here every season only needs counts, so
+  one query handles all matches at once.
+
+For comparison: giving every outcome of a market the same probability has an average Brier score of 0.23333.
+
 ## Keys
 
 - **Tables that other tables point to** mostly have their own number (`GENERATED ALWAYS AS IDENTITY`). PostgreSQL
@@ -241,6 +300,9 @@ share a stadium and some without a usable stadium.
 
 [`tests/05_elo.sql`](../tests/05_elo.sql) compares the expected scores and the ratings of a few made-up matches with
 values that were calculated outside the database.
+
+[`tests/06_logic.sql`](../tests/06_logic.sql) checks the probabilities, both triggers and the baseline with cases that were
+calculated by hand: incomplete markets, a corrected score, and a season without an earlier one.
 
 ```bash
 ./scripts/run_tests.sh
