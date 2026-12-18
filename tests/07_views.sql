@@ -1,0 +1,139 @@
+-- Tests for the views in sql/12_views.sql. Made-up rows in league TEST, rolled back at the end.
+-- The expected values were calculated by hand.
+
+BEGIN;
+
+-- --- Test data -------------------------------------------------------------------
+
+INSERT INTO competitions (code, name, country) VALUES ('TEST', 'Test League', 'Testland');
+INSERT INTO seasons (start_year) VALUES (2099);
+INSERT INTO stadiums (wikidata_id, name) VALUES ('Q999999999', 'Test Stadium');
+INSERT INTO teams (name, stadium_id)
+SELECT 'Test A', stadium_id FROM stadiums WHERE wikidata_id = 'Q999999999';
+INSERT INTO teams (name) VALUES ('Test B');            -- no stadium, like RWD Molenbeek
+INSERT INTO model_versions (name, description) VALUES ('test', 'Test model');
+
+-- Match 1 is played (2-1), match 2 not yet
+INSERT INTO matches (competition_id, season_id, home_team_id, away_team_id, match_date, home_goals, away_goals)
+SELECT c.competition_id, s.season_id, h.team_id, a.team_id, t.match_date, t.home_goals, t.away_goals
+FROM (VALUES ('Test A', 'Test B', DATE '2099-08-01', 2,    1),
+             ('Test B', 'Test A', DATE '2099-08-08', NULL, NULL)) AS t (home, away, match_date, home_goals, away_goals)
+JOIN competitions c ON c.code = 'TEST'
+JOIN seasons s      ON s.start_year = 2099
+JOIN teams h        ON h.name = t.home
+JOIN teams a        ON a.name = t.away;
+
+-- Odds of match 1. Bet365 closing 1X2: 1/1.25 + 1/4 + 1/5 = 0.8 + 0.25 + 0.2 = 1.25,
+-- so without the margin 0.64, 0.2 and 0.16. Bet365 pre-match has other odds, to check that only closing is used.
+-- The market average misses the draw, so its probabilities must be empty. Bet365 over/under: 2.00 and 2.00, so 0.5 each.
+INSERT INTO odds (match_id, market_id, outcome_code, odds_source_id, is_closing, odd)
+SELECT m.match_id, mk.market_id, t.outcome_code, os.odds_source_id, t.is_closing, t.odd
+FROM (VALUES ('1X2',  'H', 'B365', true,  1.25),
+             ('1X2',  'D', 'B365', true,  4.00),
+             ('1X2',  'A', 'B365', true,  5.00),
+             ('1X2',  'H', 'B365', false, 2.00),
+             ('1X2',  'D', 'B365', false, 3.00),
+             ('1X2',  'A', 'B365', false, 4.00),
+             ('1X2',  'H', 'Avg',  true,  1.30),
+             ('1X2',  'A', 'Avg',  true,  5.50),
+             ('1X2',  'H', 'Max',  true,  1.40),
+             ('1X2',  'D', 'Max',  true,  4.50),
+             ('1X2',  'A', 'Max',  true,  6.00),
+             ('OU25', 'O', 'B365', true,  2.00),
+             ('OU25', 'U', 'B365', true,  2.00)) AS t (market_code, outcome_code, source_code, is_closing, odd)
+JOIN matches m       ON m.match_date = DATE '2099-08-01'
+JOIN competitions c  ON c.competition_id = m.competition_id AND c.code = 'TEST'
+JOIN markets mk      ON mk.code = t.market_code
+JOIN odds_sources os ON os.code = t.source_code;
+
+-- The test model predicts 1X2 for match 1 only
+INSERT INTO predictions (match_id, market_id, outcome_code, model_version_id, probability)
+SELECT m.match_id, mk.market_id, t.outcome_code, v.model_version_id, t.probability
+FROM (VALUES ('H', 0.5), ('D', 0.3), ('A', 0.2)) AS t (outcome_code, probability)
+JOIN matches m          ON m.match_date = DATE '2099-08-01'
+JOIN competitions c     ON c.competition_id = m.competition_id AND c.code = 'TEST'
+JOIN markets mk         ON mk.code = '1X2'
+JOIN model_versions v   ON v.name = 'test';
+
+-- --- v_matches -------------------------------------------------------------------
+
+DO $$
+DECLARE
+    v_result text;
+BEGIN
+    SELECT string_agg(concat_ws(' | ', season, home_team, away_team, coalesce(stadium, '-'),
+                                coalesce(home_goals || '-' || away_goals, 'not played')), '; ' ORDER BY match_date)
+    INTO v_result
+    FROM v_matches
+    WHERE competition_code = 'TEST';
+
+    -- Match 2 must be there although Test B has no stadium
+    IF v_result IS DISTINCT FROM '2099/00 | Test A | Test B | Test Stadium | 2-1; 2099/00 | Test B | Test A | - | not played' THEN
+        RAISE EXCEPTION 'v_matches: got %', v_result;
+    END IF;
+END;
+$$;
+
+-- --- v_market_probabilities ------------------------------------------------------
+
+DO $$
+DECLARE
+    v_result text;
+BEGIN
+    SELECT string_agg(concat_ws(' ', source_code, CASE WHEN is_closing THEN 'closing' ELSE 'pre' END, outcome_code,
+                                coalesce(round(margin_free_probability, 5)::text, 'NULL')),
+                      '; ' ORDER BY source_code, is_closing, outcome_code)
+    INTO v_result
+    FROM v_market_probabilities mp
+    JOIN matches m      ON m.match_id = mp.match_id AND m.match_date = DATE '2099-08-01'
+    JOIN competitions c ON c.competition_id = m.competition_id AND c.code = 'TEST'
+    JOIN markets mk     ON mk.market_id = mp.market_id AND mk.code = '1X2'
+    WHERE source_code IN ('B365', 'Avg');
+
+    -- Avg misses the draw: NULL. B365 pre-match: 0.5 + 0.33333 + 0.25 = 1.08333, so 0.46154, 0.30769 and 0.23077
+    IF v_result IS DISTINCT FROM
+       'Avg closing A NULL; Avg closing H NULL; '
+       'B365 pre A 0.23077; B365 pre D 0.30769; B365 pre H 0.46154; '
+       'B365 closing A 0.16000; B365 closing D 0.20000; B365 closing H 0.64000' THEN
+        RAISE EXCEPTION 'v_market_probabilities: got %', v_result;
+    END IF;
+END;
+$$;
+
+-- --- v_match_probabilities -------------------------------------------------------
+
+DO $$
+DECLARE
+    v_result text;
+    v_rows   integer;
+BEGIN
+    SELECT string_agg(concat_ws(' ', to_char(match_date, 'MM-DD'), market_code, outcome_code,
+                                coalesce(outcome_occurred::text, 'NULL'),
+                                coalesce(model_probability::text, 'NULL'),
+                                coalesce(b365_odd::text, 'NULL'), coalesce(b365_probability::text, 'NULL'),
+                                coalesce(avg_odd::text, 'NULL'), coalesce(avg_probability::text, 'NULL')),
+                      '; ' ORDER BY match_date, market_code, outcome_code),
+           count(*)
+    INTO v_result, v_rows
+    FROM v_match_probabilities
+    WHERE competition_code = 'TEST' AND model_version = 'test';
+
+    -- 2 matches x 5 outcomes. Match 1: closing odds only, Avg empty because it misses the draw.
+    -- Match 2: no score, no prediction and no odds, but its rows are still there.
+    IF v_rows <> 10 OR v_result IS DISTINCT FROM
+       '08-01 1X2 A false 0.20000 5.00 0.16000 5.50 NULL; '
+       '08-01 1X2 D false 0.30000 4.00 0.20000 NULL NULL; '
+       '08-01 1X2 H true 0.50000 1.25 0.64000 1.30 NULL; '
+       '08-01 OU25 O true NULL 2.00 0.50000 NULL NULL; '
+       '08-01 OU25 U false NULL 2.00 0.50000 NULL NULL; '
+       '08-08 1X2 A NULL NULL NULL NULL NULL NULL; '
+       '08-08 1X2 D NULL NULL NULL NULL NULL NULL; '
+       '08-08 1X2 H NULL NULL NULL NULL NULL NULL; '
+       '08-08 OU25 O NULL NULL NULL NULL NULL NULL; '
+       '08-08 OU25 U NULL NULL NULL NULL NULL NULL' THEN
+        RAISE EXCEPTION 'v_match_probabilities: got % rows: %', v_rows, v_result;
+    END IF;
+END;
+$$;
+
+ROLLBACK;

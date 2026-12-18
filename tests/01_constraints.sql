@@ -287,10 +287,13 @@ BEGIN
     END IF;
 
     -- Only these columns may be empty. Any other column that accepts NULL is a mistake.
+    -- Only tables: a view has no NOT NULL of its own, so its columns always accept NULL.
     SELECT string_agg(table_name || '.' || column_name, ', ') INTO forgotten
     FROM information_schema.columns
     WHERE table_schema = 'public'
       AND is_nullable = 'YES'
+      AND table_name IN (SELECT table_name FROM information_schema.tables
+                         WHERE table_schema = 'public' AND table_type = 'BASE TABLE')
       AND table_name || '.' || column_name NOT IN (
           'stadiums.latitude', 'stadiums.longitude', 'stadiums.capacity',
           'teams.stadium_id',
@@ -307,10 +310,10 @@ BEGIN
     SELECT string_agg(relname, ', ' ORDER BY relname) INTO forgotten
     FROM pg_class
     WHERE relnamespace = 'public'::regnamespace
-      AND relkind = 'r'
+      AND relkind IN ('r', 'v', 'm')       -- tables, views and materialized views
       AND obj_description(oid, 'pg_class') IS NULL;
     IF forgotten IS NOT NULL THEN
-        RAISE EXCEPTION 'tables without a comment: %', forgotten;
+        RAISE EXCEPTION 'tables or views without a comment: %', forgotten;
     END IF;
 END;
 $$;
