@@ -1,4 +1,5 @@
--- Tests for the views in sql/12_views.sql. Made-up rows in league TEST, rolled back at the end.
+-- Tests for the views in sql/12_views.sql and the track record in sql/13_track_record.sql.
+-- Made-up rows in league TEST, rolled back at the end.
 -- The expected values were calculated by hand.
 
 BEGIN;
@@ -132,6 +133,80 @@ BEGIN
        '08-08 OU25 O NULL NULL NULL NULL NULL NULL; '
        '08-08 OU25 U NULL NULL NULL NULL NULL NULL' THEN
         RAISE EXCEPTION 'v_match_probabilities: got % rows: %', v_rows, v_result;
+    END IF;
+END;
+$$;
+
+-- --- mv_track_record and refresh_track_record ------------------------------------
+
+-- Two more played matches and more predictions of the test model:
+--   match 1 (2-1, H):  1X2 H 0.5 D 0.3 A 0.2, top pick H happened: right. Brier 0.25 + 0.09 + 0.04 = 0.38
+--                      OU25 O 0.6 U 0.4, 3 goals so over, top pick right. Brier 0.16 + 0.16 = 0.32
+--   match 3 (0-0, D):  H 0.5 D 0.3 A 0.2, top pick H did not happen: wrong. Brier 0.25 + 0.49 + 0.04 = 0.78
+--   match 4 (1-1, D):  H 0.4 D 0.4 A 0.2, tie for the top: wrong, although D happened. Brier 0.16 + 0.36 + 0.04 = 0.56
+--   match 2 (not played): H 0.6 D 0.2 A 0.2, not judged
+INSERT INTO matches (competition_id, season_id, home_team_id, away_team_id, match_date, home_goals, away_goals)
+SELECT c.competition_id, s.season_id, h.team_id, a.team_id, t.match_date, t.home_goals, t.away_goals
+FROM (VALUES ('Test A', 'Test B', DATE '2099-08-15', 0, 0),
+             ('Test B', 'Test A', DATE '2099-08-22', 1, 1)) AS t (home, away, match_date, home_goals, away_goals)
+JOIN competitions c ON c.code = 'TEST'
+JOIN seasons s      ON s.start_year = 2099
+JOIN teams h        ON h.name = t.home
+JOIN teams a        ON a.name = t.away;
+
+INSERT INTO predictions (match_id, market_id, outcome_code, model_version_id, probability)
+SELECT m.match_id, mk.market_id, t.outcome_code, v.model_version_id, t.probability
+FROM (VALUES (DATE '2099-08-01', 'OU25', 'O', 0.6), (DATE '2099-08-01', 'OU25', 'U', 0.4),
+             (DATE '2099-08-15', '1X2',  'H', 0.5), (DATE '2099-08-15', '1X2',  'D', 0.3), (DATE '2099-08-15', '1X2', 'A', 0.2),
+             (DATE '2099-08-22', '1X2',  'H', 0.4), (DATE '2099-08-22', '1X2',  'D', 0.4), (DATE '2099-08-22', '1X2', 'A', 0.2),
+             (DATE '2099-08-08', '1X2',  'H', 0.6), (DATE '2099-08-08', '1X2',  'D', 0.2), (DATE '2099-08-08', '1X2', 'A', 0.2))
+     AS t (match_date, market_code, outcome_code, probability)
+JOIN matches m        ON m.match_date = t.match_date
+JOIN competitions c   ON c.competition_id = m.competition_id AND c.code = 'TEST'
+JOIN markets mk       ON mk.code = t.market_code
+JOIN model_versions v ON v.name = 'test';
+
+-- The track record of the test model as text, for example '1X2 3 0.33333 0.19111; OU25 ...'
+CREATE FUNCTION pg_temp.test_track_record() RETURNS text
+LANGUAGE sql AS $$
+    SELECT string_agg(concat_ws(' ', market_code, matches, accuracy, brier_score), '; ' ORDER BY market_code)
+    FROM mv_track_record
+    WHERE model_version = 'test' AND competition_code = 'TEST' AND season = '2099/00';
+$$;
+
+DO $$
+BEGIN
+    -- Stored, not calculated when read: before a refresh the new predictions are not in it
+    IF pg_temp.test_track_record() IS NOT NULL THEN
+        RAISE EXCEPTION 'mv_track_record changed without a refresh: %', pg_temp.test_track_record();
+    END IF;
+
+    CALL refresh_track_record();
+
+    -- 1X2: 1 of 3 right, Brier (0.38 + 0.78 + 0.56) / 9 = 0.19111. OU25: 1 of 1 right, Brier 0.32 / 2 = 0.16
+    IF pg_temp.test_track_record() IS DISTINCT FROM '1X2 3 0.33333 0.19111; OU25 1 1.00000 0.16000' THEN
+        RAISE EXCEPTION 'mv_track_record after refresh: got %', pg_temp.test_track_record();
+    END IF;
+END;
+$$;
+
+-- A corrected score: match 3 becomes 1-0. The triggers settle its predictions again at once,
+-- but the stored track record only follows after a refresh.
+UPDATE matches SET home_goals = 1, away_goals = 0
+WHERE match_date = DATE '2099-08-15'
+  AND competition_id = (SELECT competition_id FROM competitions WHERE code = 'TEST');
+
+DO $$
+BEGIN
+    IF pg_temp.test_track_record() IS DISTINCT FROM '1X2 3 0.33333 0.19111; OU25 1 1.00000 0.16000' THEN
+        RAISE EXCEPTION 'mv_track_record changed without a refresh: %', pg_temp.test_track_record();
+    END IF;
+
+    CALL refresh_track_record();
+
+    -- Match 3 is now right too: 2 of 3, Brier (0.38 + 0.38 + 0.56) / 9 = 0.14667
+    IF pg_temp.test_track_record() IS DISTINCT FROM '1X2 3 0.66667 0.14667; OU25 1 1.00000 0.16000' THEN
+        RAISE EXCEPTION 'mv_track_record after the corrected score: got %', pg_temp.test_track_record();
     END IF;
 END;
 $$;
