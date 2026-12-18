@@ -45,6 +45,13 @@ docker compose exec db psql -U postgres -d xedge
 
 Every test runs in a transaction that is rolled back, so no test data stays behind.
 
+A step-by-step demo of the row-level security: two made-up users of the web app each see and change only
+their own followed matches. It is rolled back too, and checks that nothing is left behind.
+
+```bash
+docker compose exec -T db psql -X -U postgres -d xedge < scripts/rls_demo.sql
+```
+
 ## Structure
 
 | Folder | Content |
