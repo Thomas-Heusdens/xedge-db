@@ -253,6 +253,77 @@ get the same probabilities. It is simple on purpose: a real model has to do bett
 
 For comparison: giving every outcome of a market the same probability has an average Brier score of 0.23333.
 
+## Views
+
+A view is a stored query with a name. It holds no data: every time it is read, its query runs on the tables again, so it
+always shows the current data. The web app reads the views instead of the tables. It does not need to know the joins,
+and the tables can change later without changing the app.
+
+| View | File | One row per | What it adds |
+|---|---|---|---|
+| `v_matches` | [`12_views.sql`](../sql/12_views.sql) | Match | Names of the league, season, teams and home stadium instead of ids |
+| `v_market_probabilities` | [`12_views.sql`](../sql/12_views.sql) | Odd | The probability according to the source, with and without its margin |
+| `v_match_probabilities` | [`12_views.sql`](../sql/12_views.sql) | Match, outcome and model version | The model next to the closing odds of Bet365 and the market average |
+| `mv_track_record` | [`13_track_record.sql`](../sql/13_track_record.sql) | Model version, league, season and market | Matches, accuracy and Brier score (materialized) |
+| `v_my_followed_matches` | [`14_webapp_views.sql`](../sql/14_webapp_views.sql) | Followed match of the logged-in user | Only that user's rows, and changes only for that user |
+
+- **A view on a view.** `v_match_probabilities` is built on `v_matches` and `v_market_probabilities`, so the joins and the
+  margin calculation are written once.
+- **The margin per market with a window.** `remove_margin` needs all odds of the same match, market, source and moment.
+  `array_agg(odd) OVER (PARTITION BY ...)` gives every odd that list without grouping the rows away.
+- **A missing stadium or prediction keeps the match.** A team without a stadium (8 teams, 306 home matches) and a match
+  without a prediction (all 2,495 matches of 2019/20) are joined with `LEFT JOIN`, so they stay with an empty value.
+- **Closing odds only.** The last odd before kick-off holds the most information. The earlier odds stay available in
+  `v_market_probabilities`. The market maximum is left out, because its total is not a margin.
+- **A historical comparison.** The odds are only used to see how close the model came to the market. Nothing in the views
+  says what to do with a match.
+
+### Read-only and updatable
+
+A view with a join or an aggregate cannot pass a change on to one table, so PostgreSQL makes it read-only by itself.
+Unlike Oracle, PostgreSQL has no `WITH READ ONLY`: which role may read or write is decided with privileges.
+
+`v_my_followed_matches` reads one table without joins, so rows can be added, changed and deleted through it. The web app
+says who is logged in with `SELECT set_config('xedge.user_id', '42', true)`. The view shows only that user's rows, and
+`WITH CHECK OPTION` refuses every row that would not be visible in the view afterwards: nobody can add or move a row to
+another user. A default fills in `user_id`, so the app only sends the match. Any session can change the setting, so this
+is a rule for correct data, not the protection itself. That comes with the roles and row-level security.
+
+### Materialized view: the track record
+
+A materialized view runs its query once and stores the result, like a printed league table. Reading it is fast, but it
+only changes when it is refreshed.
+
+- **Accuracy:** per match and market, did the outcome with the highest probability happen? A tie for the highest
+  probability counts as wrong, because the model made no clear choice. v0 has no ties. Because v0 gives all matches of a
+  league and season the same probabilities, its pick is almost always a home win, and its accuracy is the share of home
+  wins: Belgium 2020/21 has 0.40196, which is 123 of 306.
+- **Brier score:** the average per outcome row, the same as the 0.22955 of the baseline.
+- **Only played matches** count. `refreshed_at` shows when the stored result was calculated.
+- **When to refresh:** after `compute_baseline_v0` and after a score changes. The triggers settle `predictions` at once,
+  but the track record keeps the old numbers until `CALL refresh_track_record()`.
+
+### Measurements
+
+Without extra indexes, on the full data (18,754 matches, 613,996 odds, 81,295 predictions):
+
+| Query | Time |
+|---|---|
+| `v_match_probabilities` for one match | about 5 ms |
+| `v_match_probabilities`, all 93,770 rows | about 2 s |
+| `CALL refresh_track_record()` | about 0.2 s |
+| Reading `mv_track_record` | under 1 ms |
+
+One match is fast because the filter on `match_id` reaches the primary key of `odds` inside the view, so only the
+15 odds of that match are read.
+
+### Checks
+
+Three matches were checked against a calculation by hand: Anderlecht - Club Brugge (2025/26, the example above),
+FC Koln - RB Leipzig (2019/20: no model probability, and the market average misses an odd for over/under) and
+Utrecht - Feyenoord (2022/23: Bet365 misses the home win, so its whole market is empty). On top of that, all 93,770
+rows were compared with a calculation that does not use the functions or the views: no differences.
+
 ## Keys
 
 - **Tables that other tables point to** mostly have their own number (`GENERATED ALWAYS AS IDENTITY`). PostgreSQL
@@ -303,6 +374,10 @@ values that were calculated outside the database.
 
 [`tests/06_logic.sql`](../tests/06_logic.sql) checks the probabilities, both triggers and the baseline with cases that were
 calculated by hand: incomplete markets, a corrected score, and a season without an earlier one.
+
+[`tests/07_views.sql`](../tests/07_views.sql) checks the views with made-up matches: an incomplete market, a team without a
+stadium, a match without a score, a track record that stays old until it is refreshed, and a user who tries to add or move
+a followed match to another user. It also fails when a view other than `v_my_followed_matches` accepts changes.
 
 ```bash
 ./scripts/run_tests.sh
