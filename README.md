@@ -20,14 +20,15 @@ docker compose up -d --wait
 ```
 
 Place the CSV files in `data/raw/football-data/` and `data/raw/wikidata/` as described in
-[`docs/dataset.md`](docs/dataset.md). Then load them, and calculate the Elo ratings and the
-baseline predictions, in this order:
+[`docs/dataset.md`](docs/dataset.md). Then load them, calculate the Elo ratings and the
+baseline predictions, and refresh the stored track record, in this order:
 
 ```bash
 ./scripts/load_football_data.sh
 ./scripts/load_wikidata.sh
 docker compose exec -T db psql -X -U postgres -d xedge -c "CALL calculate_elo()"
 docker compose exec -T db psql -X -U postgres -d xedge -c "CALL compute_baseline_v0()"
+docker compose exec -T db psql -X -U postgres -d xedge -c "CALL refresh_track_record()"
 ```
 
 Connect to the database:
