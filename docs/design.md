@@ -287,7 +287,8 @@ Unlike Oracle, PostgreSQL has no `WITH READ ONLY`: which role may read or write 
 says who is logged in with `SELECT set_config('xedge.user_id', '42', true)`. The view shows only that user's rows, and
 `WITH CHECK OPTION` refuses every row that would not be visible in the view afterwards: nobody can add or move a row to
 another user. A default fills in `user_id`, so the app only sends the match. Any session can change the setting, so this
-is a rule for correct data, not the protection itself. That comes with the roles and row-level security.
+is a rule for correct data, not the protection itself. That comes with the roles and row-level security, described
+in [`security.md`](security.md).
 
 ### Materialized view: the track record
 
@@ -378,6 +379,9 @@ calculated by hand: incomplete markets, a corrected score, and a season without 
 [`tests/07_views.sql`](../tests/07_views.sql) checks the views with made-up matches: an incomplete market, a team without a
 stadium, a match without a score, a track record that stays old until it is refreshed, and a user who tries to add or move
 a followed match to another user. It also fails when a view other than `v_my_followed_matches` accepts changes.
+
+[`tests/08_security.sql`](../tests/08_security.sql) checks the roles, the owner of every object, every right of every role,
+and the row-level security, with real statements as each login role. Details in [`security.md`](security.md#tests).
 
 ```bash
 ./scripts/run_tests.sh
