@@ -1,4 +1,5 @@
--- Tests for the views in sql/12_views.sql and the track record in sql/13_track_record.sql.
+-- Tests for the views in sql/12_views.sql, the track record in sql/13_track_record.sql and the web app
+-- view in sql/14_webapp_views.sql.
 -- Made-up rows in league TEST, rolled back at the end.
 -- The expected values were calculated by hand.
 
@@ -207,6 +208,120 @@ BEGIN
     -- Match 3 is now right too: 2 of 3, Brier (0.38 + 0.38 + 0.56) / 9 = 0.14667
     IF pg_temp.test_track_record() IS DISTINCT FROM '1X2 3 0.66667 0.14667; OU25 1 1.00000 0.16000' THEN
         RAISE EXCEPTION 'mv_track_record after the corrected score: got %', pg_temp.test_track_record();
+    END IF;
+END;
+$$;
+
+-- --- Read-only views -------------------------------------------------------------
+
+-- Views with a join or an aggregate cannot pass changes on to one table, so they are read-only by themselves
+DO $$
+DECLARE
+    v_updatable text;
+BEGIN
+    SELECT string_agg(table_name, ', ' ORDER BY table_name) INTO v_updatable
+    FROM information_schema.views
+    WHERE table_schema = 'public' AND (is_updatable = 'YES' OR is_insertable_into = 'YES');
+
+    IF v_updatable IS DISTINCT FROM 'v_my_followed_matches' THEN
+        RAISE EXCEPTION 'only v_my_followed_matches may accept changes, but these do: %', v_updatable;
+    END IF;
+END;
+$$;
+
+-- --- v_my_followed_matches -------------------------------------------------------
+
+-- Anna follows match 1, Ben follows matches 1 and 3. Nobody follows match 2 yet: the refused changes
+-- below use it, so that only WITH CHECK OPTION can refuse them, not the primary key
+INSERT INTO app_users (email, display_name) VALUES ('anna@test.invalid', 'Anna'), ('ben@test.invalid', 'Ben');
+INSERT INTO followed_matches (user_id, match_id)
+SELECT u.user_id, m.match_id
+FROM (VALUES ('anna@test.invalid', DATE '2099-08-01'),
+             ('ben@test.invalid',  DATE '2099-08-01'),
+             ('ben@test.invalid',  DATE '2099-08-15')) AS t (email, match_date)
+JOIN app_users u    ON u.email = t.email
+JOIN matches m      ON m.match_date = t.match_date
+JOIN competitions c ON c.competition_id = m.competition_id AND c.code = 'TEST';
+
+-- The followed TEST matches of whoever is in xedge.user_id, as text, for example 'Anna 08-01'
+CREATE FUNCTION pg_temp.test_followed() RETURNS text
+LANGUAGE sql AS $$
+    SELECT string_agg(u.display_name || ' ' || to_char(m.match_date, 'MM-DD'), '; ' ORDER BY m.match_date)
+    FROM v_my_followed_matches f
+    JOIN app_users u ON u.user_id = f.user_id
+    JOIN matches m   ON m.match_id = f.match_id;
+$$;
+
+DO $$
+DECLARE
+    v_anna    integer := (SELECT user_id FROM app_users WHERE email = 'anna@test.invalid');
+    v_ben     integer := (SELECT user_id FROM app_users WHERE email = 'ben@test.invalid');
+    v_match_2 integer := (SELECT m.match_id FROM matches m JOIN competitions c USING (competition_id)
+                          WHERE c.code = 'TEST' AND m.match_date = DATE '2099-08-08');
+    v_match_1 integer := (SELECT m.match_id FROM matches m JOIN competitions c USING (competition_id)
+                          WHERE c.code = 'TEST' AND m.match_date = DATE '2099-08-01');
+    v_refused boolean;
+    v_rows    integer;
+BEGIN
+    -- Nobody logged in: no rows
+    IF pg_temp.test_followed() IS NOT NULL THEN
+        RAISE EXCEPTION 'without xedge.user_id the view shows %', pg_temp.test_followed();
+    END IF;
+
+    -- Anna sees only her own row
+    PERFORM set_config('xedge.user_id', v_anna::text, true);
+    IF pg_temp.test_followed() IS DISTINCT FROM 'Anna 08-01' THEN
+        RAISE EXCEPTION 'Anna sees %', pg_temp.test_followed();
+    END IF;
+
+    -- Anna follows match 2 by giving only the match: user_id comes from the default
+    INSERT INTO v_my_followed_matches (match_id) VALUES (v_match_2);
+    IF pg_temp.test_followed() IS DISTINCT FROM 'Anna 08-01; Anna 08-08' THEN
+        RAISE EXCEPTION 'after following match 2 Anna sees %', pg_temp.test_followed();
+    END IF;
+
+    -- Anna may not add a row for Ben (WITH CHECK OPTION)
+    v_refused := false;
+    BEGIN
+        INSERT INTO v_my_followed_matches (user_id, match_id) VALUES (v_ben, v_match_2);
+    EXCEPTION WHEN with_check_option_violation THEN
+        v_refused := true;
+    END;
+    IF NOT v_refused THEN
+        RAISE EXCEPTION 'Anna added a row for Ben through the view';
+    END IF;
+
+    -- Anna may not move her row to Ben either
+    v_refused := false;
+    BEGIN
+        UPDATE v_my_followed_matches SET user_id = v_ben WHERE match_id = v_match_2;
+    EXCEPTION WHEN with_check_option_violation THEN
+        v_refused := true;
+    END;
+    IF NOT v_refused THEN
+        RAISE EXCEPTION 'Anna moved a row to Ben through the view';
+    END IF;
+
+    -- Anna stops following match 1: only her row goes, the row of Ben for match 1 stays
+    DELETE FROM v_my_followed_matches WHERE match_id = v_match_1;
+    GET DIAGNOSTICS v_rows = ROW_COUNT;
+    IF v_rows <> 1 OR NOT EXISTS (SELECT 1 FROM followed_matches WHERE user_id = v_ben AND match_id = v_match_1) THEN
+        RAISE EXCEPTION 'deleting through the view removed % rows, or removed the row of Ben', v_rows;
+    END IF;
+    IF pg_temp.test_followed() IS DISTINCT FROM 'Anna 08-08' THEN
+        RAISE EXCEPTION 'after the delete Anna sees %', pg_temp.test_followed();
+    END IF;
+
+    -- Ben sees only the rows of Ben, not those of Anna
+    PERFORM set_config('xedge.user_id', v_ben::text, true);
+    IF pg_temp.test_followed() IS DISTINCT FROM 'Ben 08-01; Ben 08-15' THEN
+        RAISE EXCEPTION 'Ben sees %', pg_temp.test_followed();
+    END IF;
+
+    -- An empty setting, as after a RESET, gives no rows instead of an error
+    PERFORM set_config('xedge.user_id', '', true);
+    IF pg_temp.test_followed() IS NOT NULL THEN
+        RAISE EXCEPTION 'with an empty xedge.user_id the view shows %', pg_temp.test_followed();
     END IF;
 END;
 $$;
