@@ -1,4 +1,5 @@
--- Tests for the roles in sql/15_roles.sql and the privileges in sql/16_privileges.sql.
+-- Tests for the roles in sql/15_roles.sql, the privileges in sql/16_privileges.sql and the row-level
+-- security in sql/17_row_level_security.sql.
 -- Everything runs in one transaction that is rolled back at the end.
 --
 -- Three kinds of checks:
@@ -6,6 +7,7 @@
 --   2. The full privilege matrix: every right of every role must be on the expected list, and every right
 --      on the list must exist. A forgotten GRANT and one too many are both found.
 --   3. Real statements as the login roles: what a role should do works, the rest gives "permission denied".
+--   4. Row-level security: two made-up users of the web app each see and change only their own rows.
 
 BEGIN;
 
@@ -141,7 +143,8 @@ FROM (VALUES
     ('xedge_webapp',   'v_market_probabilities',      'SELECT'),
     ('xedge_webapp',   'v_match_probabilities',       'SELECT'),
     ('xedge_webapp',   'mv_track_record',             'SELECT'),
-    ('xedge_webapp',   'v_my_followed_matches',       'SELECT, INSERT, DELETE')
+    ('xedge_webapp',   'v_my_followed_matches',       'SELECT, INSERT, DELETE'),
+    ('xedge_webapp',   'followed_matches',            'SELECT, INSERT, DELETE')    -- limited by RLS, part 4
 ) AS t (role, object, privileges)
 CROSS JOIN LATERAL unnest(string_to_array(t.privileges, ',')) AS p (privilege);
 
@@ -317,5 +320,128 @@ CALL pg_temp.must_be_denied('xedge_webapp_app', $$UPDATE v_my_followed_matches S
 CALL pg_temp.must_be_denied('xedge_webapp_app', $$CALL refresh_track_record()$$);
 CALL pg_temp.must_be_denied('xedge_webapp_app', $$CREATE TABLE my_own_table (id integer)$$);
 CALL pg_temp.must_be_denied('xedge_webapp_app', $$CREATE TEMP TABLE my_temp_table (id integer)$$);
+
+-- --- 4. Row-level security ------------------------------------------------------------
+
+-- RLS is on for followed_matches only, with exactly one policy, and the view reads with the rights of its user
+DO $$
+BEGIN
+    IF (SELECT string_agg(c.relname, ', ') FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname IN ('public', 'staging') AND c.relrowsecurity) IS DISTINCT FROM 'followed_matches' THEN
+        RAISE EXCEPTION 'row-level security must be on for followed_matches only';
+    END IF;
+    IF (SELECT string_agg(tablename || '.' || policyname || ' for ' || array_to_string(roles, ','), ', ') FROM pg_policies)
+       IS DISTINCT FROM 'followed_matches.pol_followed_matches_own_rows for xedge_webapp' THEN
+        RAISE EXCEPTION 'unexpected policies';
+    END IF;
+    IF NOT (SELECT 'security_invoker=true' = ANY (reloptions) FROM pg_class WHERE oid = 'v_my_followed_matches'::regclass) THEN
+        RAISE EXCEPTION 'v_my_followed_matches must be security_invoker, or the policy does not count through it';
+    END IF;
+END;
+$$;
+
+-- must_break_policy() runs a statement as a role, and RLS must refuse the new row
+CREATE PROCEDURE pg_temp.must_break_policy(p_role text, p_statement text)
+LANGUAGE plpgsql AS $$
+BEGIN
+    EXECUTE format('SET ROLE %I', p_role);
+    BEGIN
+        EXECUTE p_statement;
+    EXCEPTION WHEN insufficient_privilege THEN
+        RESET ROLE;
+        IF SQLERRM NOT LIKE '%row-level security policy%' THEN
+            RAISE EXCEPTION 'expected the policy to refuse, got: %', SQLERRM;
+        END IF;
+        RETURN;
+    END;
+    RESET ROLE;
+    RAISE EXCEPTION 'the policy did not refuse: %', p_statement;
+END;
+$$;
+
+-- Two made-up users, made by the owner. Anna follows both TEST matches, Ben one of them
+INSERT INTO app_users (email, display_name) VALUES ('anna@test.invalid', 'Test Anna'), ('ben@test.invalid', 'Test Ben');
+CREATE TEMP TABLE test_ids ON COMMIT DROP AS
+SELECT (SELECT user_id FROM app_users WHERE email = 'anna@test.invalid') AS anna,
+       (SELECT user_id FROM app_users WHERE email = 'ben@test.invalid') AS ben,
+       (SELECT m.match_id FROM matches m JOIN competitions c USING (competition_id)
+        WHERE c.code = 'TEST' AND m.match_date = DATE '2098-08-08') AS match_2098,
+       (SELECT m.match_id FROM matches m JOIN competitions c USING (competition_id)
+        WHERE c.code = 'TEST' AND m.match_date = DATE '2099-08-08') AS match_2099;
+GRANT SELECT ON test_ids TO xedge_webapp, xedge_admin;      -- a temporary table, gone at the ROLLBACK
+INSERT INTO followed_matches (user_id, match_id)
+SELECT anna, match_2098 FROM test_ids UNION ALL
+SELECT anna, match_2099 FROM test_ids UNION ALL
+SELECT ben,  match_2098 FROM test_ids;
+
+-- count_rows() counts the rows a role sees with a query
+CREATE FUNCTION pg_temp.count_rows(p_role text, p_query text) RETURNS bigint
+LANGUAGE plpgsql AS $$
+DECLARE
+    found bigint;
+BEGIN
+    EXECUTE format('SET ROLE %I', p_role);
+    EXECUTE 'SELECT count(*) FROM (' || p_query || ') AS q' INTO found;
+    RESET ROLE;
+    RETURN found;
+END;
+$$;
+
+-- Anna is logged in: 2 rows, directly in the table and through the view. The real data has no followed
+-- matches, so any other row would belong to somebody else
+SELECT set_config('xedge.user_id', (SELECT anna::text FROM test_ids), true);
+DO $$
+BEGIN
+    IF pg_temp.count_rows('xedge_webapp_app', 'SELECT * FROM followed_matches') <> 2
+       OR pg_temp.count_rows('xedge_webapp_app', 'SELECT * FROM v_my_followed_matches') <> 2
+       OR pg_temp.count_rows('xedge_webapp_app', 'SELECT * FROM followed_matches f JOIN test_ids t ON f.user_id = t.ben') <> 0 THEN
+        RAISE EXCEPTION 'Anna must see her 2 rows and none of Ben';
+    END IF;
+END;
+$$;
+
+-- Anna cannot add a row for Ben, not even with his number written out
+CALL pg_temp.must_break_policy('xedge_webapp_app', $$INSERT INTO followed_matches (user_id, match_id) SELECT ben, match_2099 FROM test_ids$$);
+
+-- She deletes "everything": only her own rows go, Ben keeps his
+CALL pg_temp.as_role('xedge_webapp_app', $$DELETE FROM followed_matches$$);
+DO $$
+BEGIN
+    IF (SELECT count(*) FROM followed_matches f JOIN test_ids t ON f.user_id = t.anna) <> 0
+       OR (SELECT count(*) FROM followed_matches f JOIN test_ids t ON f.user_id = t.ben) <> 1 THEN
+        RAISE EXCEPTION 'DELETE without WHERE must remove only the rows of Anna';
+    END IF;
+END;
+$$;
+
+-- Through the view, without a user_id: the default fills in Anna
+CALL pg_temp.as_role('xedge_webapp_app', $$INSERT INTO v_my_followed_matches (match_id) SELECT match_2099 FROM test_ids$$);
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM followed_matches f JOIN test_ids t ON f.user_id = t.anna AND f.match_id = t.match_2099) THEN
+        RAISE EXCEPTION 'the insert through the view did not add the row for Anna';
+    END IF;
+END;
+$$;
+
+-- Nobody logged in: no rows, and nothing can be added
+SELECT set_config('xedge.user_id', '', true);
+DO $$
+BEGIN
+    IF pg_temp.count_rows('xedge_webapp_app', 'SELECT * FROM followed_matches') <> 0 THEN
+        RAISE EXCEPTION 'without a user the web app must see no rows';
+    END IF;
+END;
+$$;
+CALL pg_temp.must_break_policy('xedge_webapp_app', $$INSERT INTO followed_matches (user_id, match_id) SELECT anna, match_2098 FROM test_ids$$);
+
+-- The owner is not limited by the policy: it sees the rows of both users
+DO $$
+BEGIN
+    IF pg_temp.count_rows('xedge_admin', 'SELECT * FROM followed_matches f JOIN test_ids t ON f.user_id IN (t.anna, t.ben)') <> 2 THEN
+        RAISE EXCEPTION 'the owner must see the rows of every user';
+    END IF;
+END;
+$$;
 
 ROLLBACK;
