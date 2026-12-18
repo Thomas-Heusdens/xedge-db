@@ -59,7 +59,7 @@ docker compose exec -T db psql -X -U postgres -d xedge < scripts/rls_demo.sql
 | `sql/` | Numbered SQL files, run in order |
 | `scripts/` | Scripts to rebuild, load and test the database, and reports on the data |
 | `tests/` | SQL tests that check whether the database refuses bad data, and imports and calculates correctly |
-| `docs/` | Design of the database, description of the dataset and the sources used |
+| `docs/` | Design of the database, roles and rights ([`security.md`](docs/security.md)), description of the dataset and the sources used |
 
 ## Data
 
