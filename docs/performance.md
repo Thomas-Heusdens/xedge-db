@@ -57,6 +57,10 @@ matter for the use cases:
 | 2 Matchday | tried, dropped | `LATERAL` + partial index with `is_closing`, for an Index Only Scan | 3.4 ms | 3.2–3.8 ms | Index Only Scan on the partial index | — |
 | 1 Team season | tried, dropped | `LATERAL` + partial index on closing odds | 13.0 ms | 12.6–14.5 ms | The partial index instead of the primary key | — |
 | 1 Team season | tried, dropped | `LATERAL` + partial index with `is_closing`, for an Index Only Scan | 12.7 ms | 12.4–13.2 ms | Index Only Scan on the partial index | — |
+| 2 Matchday | after indexes | `LATERAL` + `ix_matches_competition_date` | 2.6 ms | 2.5–3.2 ms | Index Scan on `ix_matches_competition_date`: exactly the 10 matches | hit 519 |
+| 1 Team season | after indexes | `LATERAL` + `ix_matches_season` | 11.6 ms | 11.1–12.6 ms | Index Scan on `ix_matches_season`: 2,676 matches in 27 of the 157 pages | hit 3,883 |
+| 3 Track record of one league | after indexes | the indexes on `matches` | 175.5 ms | 172.7–185.9 ms | Unchanged: the new indexes are not used | hit 168,335; temp read 943, written 944 |
+| 4 Head-to-head | after indexes | the indexes on `matches` | 0.095 ms | 0.092–0.206 ms | Unchanged: `uq_matches_home_away_date` | hit 80 |
 
 The partial indexes were tried in a transaction that was rolled back, so they never existed outside the test.
 Without them, in that same test session, use case 2 took 3.4 ms and use case 1 12.8 ms.
@@ -118,6 +122,51 @@ CREATE INDEX ... ON odds (match_id, market_id) INCLUDE (outcome_code, odds_sourc
   the window function, `remove_margin` and `did_outcome_occur`. A faster search saves almost nothing.
 - **Dropped.** It would cost 12 MB and slow down every insert into `odds`, for no gain. The composite index on match
   and market that the proposal planned already exists: those are the first two columns of the primary key.
+
+### Step 2: indexes on `matches`
+
+After the `LATERAL` change, both pages still read all 18,754 matches with a Seq Scan to find 10 or 38 of them. The
+variants were tried in transactions that were rolled back, 7 runs each, in one session:
+
+| Use case | Index tried | Median | Used? | Kept? |
+|---|---|---|---|---|
+| 2 Matchday | none | 3.59 ms | — | — |
+| 2 Matchday | `(match_date)` | 2.55 ms | yes | no, see below |
+| 2 Matchday | `(competition_id, match_date)` | 2.63 ms | yes | **yes** |
+| 2 Matchday | `(match_date, competition_id)` | 2.62 ms | yes | no, see below |
+| 1 Team season | none | 11.93 ms | — | — |
+| 1 Team season | `(away_team_id)` | 12.94 ms | no, Seq Scan | no |
+| 1 Team season | `(season_id)` | 10.50 ms | yes | **yes** |
+| 1 Team season | `(away_team_id)` and `(season_id)` | 10.80 ms | only `season_id` | no |
+
+To be sure, each kept index was then dropped and put back in a rolled-back transaction, 15 runs each, twice:
+
+| Use case | Without the index | With the index |
+|---|---|---|
+| 2 Matchday, `ix_matches_competition_date` | 3.39 and 3.51 ms | 2.65 and 2.66 ms |
+| 1 Team season, `ix_matches_season` | 11.99 and 12.07 ms | 10.78 and 10.52 ms |
+
+- **Matchday: `ix_matches_competition_date` (kept, about 0.8 ms or 23% faster).** Both columns are compared with one
+  value (`=`), so the order of the columns does not matter for this query: all three variants are equally fast within
+  the noise. The league comes first because the same index then also serves the foreign key on `competition_id`
+  (course 6.4: an index on a foreign key) and a league page over a range of dates, such as one weekend: equality on the
+  first column and a range on the second. With the date first, a range of dates would come first and the league
+  could no longer narrow the search (course 7.2, the leading column). The date alone was not kept, because the
+  composite index does the same and more.
+- **Team page: `ix_matches_season` (kept, about 1.3 ms or 11% faster).** A season holds 2,676 of the 18,754 matches
+  (14%), which is normally too many for an index. It still pays off because the matches were imported season by
+  season: the correlation between `season_id` and the order in the table is 1.000, so one season sits in 27
+  neighbouring pages instead of being spread over all 157. This is the clustering factor of course 7.7. The total
+  buffers go up (2,057 to 3,883) because the planner then looks up the predictions one by one, and `hit` counts every
+  visit to a page, also to the same page again. Those visits are in memory and cheap; the time is what counts.
+- **Team page: an index on `away_team_id` was not used, and dropped.** The page filters on the team name, in two
+  joined copies of `teams`: `home_team = 'Arsenal' OR away_team = 'Arsenal'`. That condition can only be checked after
+  the join, so no index on `matches` can apply it. The planner kept the Seq Scan and the query was a little slower.
+- **Use cases 3 and 4 do not change.** They do not filter on league and date or on season.
+- `matches` now has four indexes: the primary key, the unique fixture, and these two. That is more than the rule of
+  thumb of three (course 6.4), which is accepted because the table is written once per season and read all the time.
+- `tests/09_indexes.sql` holds the list of all indexes that do not come from a key. An index that is not on the list,
+  or a missing one, makes the test fail, so no index can be added without a reason here.
 
 ## Plans
 
@@ -706,6 +755,216 @@ Planning:
   Buffers: shared hit=56
 Planning Time: 2.388 ms
 Execution Time: 3.458 ms
+```
+
+</details>
+
+<details><summary>01_team_season, after the indexes on matches</summary>
+
+```text
+Sort  (cost=3416.68..3416.98 rows=120 width=102) (actual time=12.421..12.433 rows=190 loops=1)
+  Sort Key: m.match_date, mk.code, o.outcome_code
+  Sort Method: quicksort  Memory: 39kB
+  Buffers: shared hit=3883
+  ->  Nested Loop Left Join  (cost=43.50..3412.54 rows=120 width=102) (actual time=0.469..12.327 rows=190 loops=1)
+        Buffers: shared hit=3883
+        ->  Nested Loop Left Join  (cost=17.79..323.92 rows=120 width=44) (actual time=0.335..2.345 rows=190 loops=1)
+              Join Filter: ((p.market_id = o.market_id) AND (p.outcome_code = o.outcome_code) AND (p.model_version_id = mv.model_version_id))
+              Rows Removed by Join Filter: 380
+              Buffers: shared hit=2765
+              ->  Nested Loop  (cost=17.38..149.86 rows=120 width=40) (actual time=0.330..1.296 rows=190 loops=1)
+                    Buffers: shared hit=39
+                    ->  Nested Loop  (cost=16.33..145.15 rows=24 width=30) (actual time=0.321..1.229 rows=38 loops=1)
+                          Buffers: shared hit=36
+                          ->  Hash Join  (cost=16.19..143.30 rows=24 width=32) (actual time=0.318..1.200 rows=38 loops=1)
+                                Hash Cond: (m.away_team_id = at.team_id)
+                                Join Filter: ((ht.name = 'Arsenal'::text) OR (at.name = 'Arsenal'::text))
+                                Rows Removed by Join Filter: 2638
+                                Buffers: shared hit=34
+                                ->  Hash Join  (cost=8.24..128.32 rows=2679 width=27) (actual time=0.048..0.840 rows=2676 loops=1)
+                                      Hash Cond: (m.home_team_id = ht.team_id)
+                                      Buffers: shared hit=31
+                                      ->  Nested Loop  (cost=0.29..113.20 rows=2679 width=22) (actual time=0.013..0.481 rows=2676 loops=1)
+                                            Buffers: shared hit=28
+                                            ->  Seq Scan on seasons s  (cost=0.00..1.24 rows=1 width=2) (actual time=0.004..0.009 rows=1 loops=1)
+                                                  Filter: ((((start_year)::text || '/'::text) || lpad((((start_year + 1) % 100))::text, 2, '0'::text)) = '2024/25'::text)
+                                                  Rows Removed by Filter: 6
+                                                  Buffers: shared hit=1
+                                            ->  Index Scan using ix_matches_season on matches m  (cost=0.29..85.17 rows=2679 width=24) (actual time=0.008..0.228 rows=2676 loops=1)
+                                                  Index Cond: (season_id = s.season_id)
+                                                  Buffers: shared hit=27
+                                      ->  Hash  (cost=5.20..5.20 rows=220 width=13) (actual time=0.032..0.033 rows=220 loops=1)
+                                            Buckets: 1024  Batches: 1  Memory Usage: 19kB
+                                            Buffers: shared hit=3
+                                            ->  Seq Scan on teams ht  (cost=0.00..5.20 rows=220 width=13) (actual time=0.001..0.015 rows=220 loops=1)
+                                                  Buffers: shared hit=3
+                                ->  Hash  (cost=5.20..5.20 rows=220 width=13) (actual time=0.040..0.040 rows=220 loops=1)
+                                      Buckets: 1024  Batches: 1  Memory Usage: 19kB
+                                      Buffers: shared hit=3
+                                      ->  Seq Scan on teams at  (cost=0.00..5.20 rows=220 width=13) (actual time=0.006..0.021 rows=220 loops=1)
+                                            Buffers: shared hit=3
+                          ->  Memoize  (cost=0.14..0.16 rows=1 width=2) (actual time=0.000..0.000 rows=1 loops=38)
+                                Cache Key: m.competition_id
+                                Cache Mode: logical
+                                Hits: 37  Misses: 1  Evictions: 0  Overflows: 0  Memory Usage: 1kB
+                                Buffers: shared hit=2
+                                ->  Index Only Scan using pk_competitions_competition_id on competitions c  (cost=0.13..0.15 rows=1 width=2) (actual time=0.002..0.002 rows=1 loops=1)
+                                      Index Cond: (competition_id = m.competition_id)
+                                      Heap Fetches: 1
+                                      Buffers: shared hit=2
+                    ->  Materialize  (cost=1.04..3.22 rows=5 width=10) (actual time=0.000..0.001 rows=5 loops=38)
+                          Buffers: shared hit=3
+                          ->  Nested Loop  (cost=1.04..3.19 rows=5 width=10) (actual time=0.007..0.013 rows=5 loops=1)
+                                Buffers: shared hit=3
+                                ->  Seq Scan on model_versions mv  (cost=0.00..1.01 rows=1 width=2) (actual time=0.002..0.002 rows=1 loops=1)
+                                      Buffers: shared hit=1
+                                ->  Hash Join  (cost=1.04..2.13 rows=5 width=8) (actual time=0.005..0.009 rows=5 loops=1)
+                                      Hash Cond: (o.market_id = mk.market_id)
+                                      Buffers: shared hit=2
+                                      ->  Seq Scan on outcomes o  (cost=0.00..1.05 rows=5 width=4) (actual time=0.001..0.002 rows=5 loops=1)
+                                            Buffers: shared hit=1
+                                      ->  Hash  (cost=1.02..1.02 rows=2 width=6) (actual time=0.002..0.002 rows=2 loops=1)
+                                            Buckets: 1024  Batches: 1  Memory Usage: 9kB
+                                            Buffers: shared hit=1
+                                            ->  Seq Scan on markets mk  (cost=0.00..1.02 rows=2 width=6) (actual time=0.001..0.001 rows=2 loops=1)
+                                                  Buffers: shared hit=1
+              ->  Index Scan using pk_predictions_match_market_outcome_version on predictions p  (cost=0.42..1.36 rows=5 width=16) (actual time=0.001..0.003 rows=3 loops=190)
+                    Index Cond: (match_id = m.match_id)
+                    Buffers: shared hit=2575
+        ->  Aggregate  (cost=25.70..25.71 rows=1 width=128) (actual time=0.052..0.052 rows=1 loops=190)
+              Buffers: shared hit=1118
+              ->  Subquery Scan on vmp  (cost=23.38..25.68 rows=2 width=36) (actual time=0.019..0.051 rows=4 loops=190)
+                    Filter: (vmp.outcome_code = o.outcome_code)
+                    Rows Removed by Filter: 6
+                    Buffers: shared hit=1118
+                    ->  WindowAgg  (cost=23.38..25.58 rows=8 width=93) (actual time=0.016..0.049 rows=10 loops=190)
+                          Buffers: shared hit=1118
+                          ->  Sort  (cost=23.38..23.40 rows=8 width=25) (actual time=0.011..0.011 rows=10 loops=190)
+                                Sort Key: o_1.odds_source_id, o_1.is_closing
+                                Sort Method: quicksort  Memory: 25kB
+                                Buffers: shared hit=1118
+                                ->  Nested Loop  (cost=1.52..23.26 rows=8 width=25) (actual time=0.005..0.008 rows=10 loops=190)
+                                      Buffers: shared hit=1118
+                                      ->  GroupAggregate  (cost=0.00..1.08 rows=1 width=6) (actual time=0.002..0.002 rows=1 loops=190)
+                                            Buffers: shared hit=190
+                                            ->  Seq Scan on outcomes  (cost=0.00..1.06 rows=2 width=2) (actual time=0.000..0.001 rows=3 loops=190)
+                                                  Filter: (market_id = o.market_id)
+                                                  Rows Removed by Filter: 2
+                                                  Buffers: shared hit=190
+                                      ->  Hash Join  (cost=1.52..22.09 rows=8 width=21) (actual time=0.003..0.006 rows=10 loops=190)
+                                            Hash Cond: (o_1.odds_source_id = os.odds_source_id)
+                                            Buffers: shared hit=928
+                                            ->  Index Scan using pk_odds_match_market_outcome_source_closing on odds o_1  (cost=0.42..20.96 rows=8 width=17) (actual time=0.002..0.004 rows=10 loops=190)
+                                                  Index Cond: ((match_id = m.match_id) AND (market_id = o.market_id) AND (is_closing = true))
+                                                  Buffers: shared hit=927
+                                            ->  Hash  (cost=1.04..1.04 rows=4 width=6) (actual time=0.003..0.003 rows=4 loops=1)
+                                                  Buckets: 1024  Batches: 1  Memory Usage: 9kB
+                                                  Buffers: shared hit=1
+                                                  ->  Seq Scan on odds_sources os  (cost=0.00..1.04 rows=4 width=6) (actual time=0.002..0.002 rows=4 loops=1)
+                                                        Buffers: shared hit=1
+Planning:
+  Buffers: shared hit=56
+Planning Time: 2.801 ms
+Execution Time: 12.513 ms
+```
+
+</details>
+
+<details><summary>02_matchday, after the indexes on matches</summary>
+
+```text
+Sort  (cost=366.79..366.82 rows=10 width=102) (actual time=2.554..2.559 rows=50 loops=1)
+  Sort Key: ht.name, mk.code, o.outcome_code
+  Sort Method: quicksort  Memory: 28kB
+  Buffers: shared hit=519
+  ->  Nested Loop Left Join  (cost=26.95..366.62 rows=10 width=102) (actual time=0.123..2.525 rows=50 loops=1)
+        Buffers: shared hit=519
+        ->  Nested Loop Left Join  (cost=1.25..109.24 rows=10 width=44) (actual time=0.043..0.180 rows=50 loops=1)
+              Join Filter: (p.model_version_id = mv.model_version_id)
+              Buffers: shared hit=268
+              ->  Nested Loop  (cost=0.83..24.71 rows=10 width=40) (actual time=0.040..0.083 rows=50 loops=1)
+                    Join Filter: (o.market_id = mk.market_id)
+                    Rows Removed by Join Filter: 20
+                    Buffers: shared hit=68
+                    ->  Nested Loop  (cost=0.83..23.44 rows=10 width=36) (actual time=0.038..0.066 rows=50 loops=1)
+                          Buffers: shared hit=67
+                          ->  Seq Scan on outcomes o  (cost=0.00..1.05 rows=5 width=4) (actual time=0.004..0.005 rows=5 loops=1)
+                                Buffers: shared hit=1
+                          ->  Materialize  (cost=0.83..22.27 rows=2 width=32) (actual time=0.007..0.010 rows=10 loops=5)
+                                Buffers: shared hit=66
+                                ->  Nested Loop  (cost=0.83..22.26 rows=2 width=32) (actual time=0.032..0.046 rows=10 loops=1)
+                                      Buffers: shared hit=66
+                                      ->  Seq Scan on model_versions mv  (cost=0.00..1.01 rows=1 width=2) (actual time=0.001..0.001 rows=1 loops=1)
+                                            Buffers: shared hit=1
+                                      ->  Nested Loop  (cost=0.83..21.23 rows=2 width=30) (actual time=0.031..0.044 rows=10 loops=1)
+                                            Buffers: shared hit=65
+                                            ->  Nested Loop  (cost=0.56..15.97 rows=2 width=25) (actual time=0.029..0.032 rows=10 loops=1)
+                                                  Join Filter: (m.season_id = s.season_id)
+                                                  Rows Removed by Join Filter: 60
+                                                  Buffers: shared hit=35
+                                                  ->  Seq Scan on seasons s  (cost=0.00..1.07 rows=7 width=2) (actual time=0.001..0.002 rows=7 loops=1)
+                                                        Buffers: shared hit=1
+                                                  ->  Materialize  (cost=0.56..14.69 rows=2 width=27) (actual time=0.001..0.003 rows=10 loops=7)
+                                                        Buffers: shared hit=34
+                                                        ->  Nested Loop  (cost=0.56..14.68 rows=2 width=27) (actual time=0.009..0.019 rows=10 loops=1)
+                                                              Buffers: shared hit=34
+                                                              ->  Nested Loop  (cost=0.29..9.42 rows=2 width=22) (actual time=0.007..0.010 rows=10 loops=1)
+                                                                    Buffers: shared hit=4
+                                                                    ->  Seq Scan on competitions c  (cost=0.00..1.10 rows=1 width=2) (actual time=0.002..0.003 rows=1 loops=1)
+                                                                          Filter: (code = 'E0'::text)
+                                                                          Rows Removed by Filter: 7
+                                                                          Buffers: shared hit=1
+                                                                    ->  Index Scan using ix_matches_competition_date on matches m  (cost=0.29..8.31 rows=1 width=24) (actual time=0.004..0.005 rows=10 loops=1)
+                                                                          Index Cond: ((competition_id = c.competition_id) AND (match_date = '2026-05-24'::date))
+                                                                          Buffers: shared hit=3
+                                                              ->  Index Scan using pk_teams_team_id on teams ht  (cost=0.27..2.62 rows=1 width=13) (actual time=0.001..0.001 rows=1 loops=10)
+                                                                    Index Cond: (team_id = m.home_team_id)
+                                                                    Buffers: shared hit=30
+                                            ->  Index Scan using pk_teams_team_id on teams at  (cost=0.27..2.62 rows=1 width=13) (actual time=0.001..0.001 rows=1 loops=10)
+                                                  Index Cond: (team_id = m.away_team_id)
+                                                  Buffers: shared hit=30
+                    ->  Materialize  (cost=0.00..1.03 rows=2 width=6) (actual time=0.000..0.000 rows=1 loops=50)
+                          Buffers: shared hit=1
+                          ->  Seq Scan on markets mk  (cost=0.00..1.02 rows=2 width=6) (actual time=0.001..0.001 rows=2 loops=1)
+                                Buffers: shared hit=1
+              ->  Index Scan using pk_predictions_match_market_outcome_version on predictions p  (cost=0.42..8.44 rows=1 width=16) (actual time=0.001..0.001 rows=1 loops=50)
+                    Index Cond: ((match_id = m.match_id) AND (market_id = o.market_id) AND (outcome_code = o.outcome_code))
+                    Buffers: shared hit=200
+        ->  Aggregate  (cost=25.70..25.71 rows=1 width=128) (actual time=0.046..0.046 rows=1 loops=50)
+              Buffers: shared hit=251
+              ->  Subquery Scan on vmp  (cost=23.38..25.68 rows=2 width=36) (actual time=0.017..0.045 rows=4 loops=50)
+                    Filter: (vmp.outcome_code = o.outcome_code)
+                    Rows Removed by Filter: 6
+                    Buffers: shared hit=251
+                    ->  WindowAgg  (cost=23.38..25.58 rows=8 width=93) (actual time=0.014..0.044 rows=10 loops=50)
+                          Buffers: shared hit=251
+                          ->  Sort  (cost=23.38..23.40 rows=8 width=25) (actual time=0.009..0.010 rows=10 loops=50)
+                                Sort Key: o_1.odds_source_id, o_1.is_closing
+                                Sort Method: quicksort  Memory: 25kB
+                                Buffers: shared hit=251
+                                ->  Nested Loop  (cost=1.52..23.26 rows=8 width=25) (actual time=0.004..0.007 rows=10 loops=50)
+                                      Buffers: shared hit=251
+                                      ->  GroupAggregate  (cost=0.00..1.08 rows=1 width=6) (actual time=0.001..0.001 rows=1 loops=50)
+                                            Buffers: shared hit=50
+                                            ->  Seq Scan on outcomes  (cost=0.00..1.06 rows=2 width=2) (actual time=0.000..0.001 rows=3 loops=50)
+                                                  Filter: (market_id = o.market_id)
+                                                  Rows Removed by Filter: 2
+                                                  Buffers: shared hit=50
+                                      ->  Hash Join  (cost=1.52..22.09 rows=8 width=21) (actual time=0.002..0.005 rows=10 loops=50)
+                                            Hash Cond: (o_1.odds_source_id = os.odds_source_id)
+                                            Buffers: shared hit=201
+                                            ->  Index Scan using pk_odds_match_market_outcome_source_closing on odds o_1  (cost=0.42..20.96 rows=8 width=17) (actual time=0.002..0.003 rows=10 loops=50)
+                                                  Index Cond: ((match_id = m.match_id) AND (market_id = o.market_id) AND (is_closing = true))
+                                                  Buffers: shared hit=200
+                                            ->  Hash  (cost=1.04..1.04 rows=4 width=6) (actual time=0.003..0.003 rows=4 loops=1)
+                                                  Buckets: 1024  Batches: 1  Memory Usage: 9kB
+                                                  Buffers: shared hit=1
+                                                  ->  Seq Scan on odds_sources os  (cost=0.00..1.04 rows=4 width=6) (actual time=0.001..0.001 rows=4 loops=1)
+                                                        Buffers: shared hit=1
+Planning:
+  Buffers: shared hit=56
+Planning Time: 2.790 ms
+Execution Time: 2.606 ms
 ```
 
 </details>
