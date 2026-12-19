@@ -61,6 +61,13 @@ results are in [`docs/performance.md`](docs/performance.md).
 ./scripts/measure_query.sh perf/02_matchday.sql [runs]
 ```
 
+A demo with two sessions at the same time: during a plain refresh of the track record the web app has to wait, during
+`refresh_track_record()` (which refreshes `CONCURRENTLY`) it reads at once. Everything is rolled back.
+
+```bash
+./scripts/refresh_lock_demo.sh
+```
+
 ## Structure
 
 | Folder | Content |
