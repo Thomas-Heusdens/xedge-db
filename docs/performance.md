@@ -1,6 +1,6 @@
 # Performance
 
-Four questions the web app really asks, measured before and after each index or change. An index is only kept
+Five questions the web app really asks, measured before and after each index or change. An index is only kept
 when it makes its use case faster; one that does not help is dropped, and the reason is written down here.
 
 ## How we measure
@@ -30,6 +30,7 @@ when it makes its use case faster; one that does not help is dropped, and the re
 | 2 | [`02_matchday.sql`](../perf/02_matchday.sql) | Every match of the Premier League on 24 May 2026, model next to the closing odds | 50 |
 | 3 | [`03_track_record_league.sql`](../perf/03_track_record_league.sql) | Track record of the Premier League per season and market, calculated live | 12 |
 | 4 | [`04_head_to_head.sql`](../perf/04_head_to_head.sql) | Every match between Arsenal and Chelsea, newest first | 14 |
+| 5 | [`05_most_goals.sql`](../perf/05_most_goals.sql) | The 20 matches with the most goals, over all leagues and seasons (added in step 3) | 20 |
 
 ## Indexes that already exist
 
@@ -61,6 +62,8 @@ matter for the use cases:
 | 1 Team season | after indexes | `LATERAL` + `ix_matches_season` | 11.6 ms | 11.1–12.6 ms | Index Scan on `ix_matches_season`: 2,676 matches in 27 of the 157 pages | hit 3,883 |
 | 3 Track record of one league | after indexes | the indexes on `matches` | 175.5 ms | 172.7–185.9 ms | Unchanged: the new indexes are not used | hit 168,335; temp read 943, written 944 |
 | 4 Head-to-head | after indexes | the indexes on `matches` | 0.095 ms | 0.092–0.206 ms | Unchanged: `uq_matches_home_away_date` | hit 80 |
+| 5 Most goals | before | keys and the indexes above | 16.0 ms | 15.8–16.2 ms | Seq Scan on all 18,754 matches, joined, then a top-N sort | hit 165 |
+| 5 Most goals | after | + `ix_matches_total_goals` | 0.114 ms | 0.101–0.157 ms | Index Scan Backward on `ix_matches_total_goals`, stops after 20 rows; no sort | hit 155 |
 
 The partial indexes were tried in a transaction that was rolled back, so they never existed outside the test.
 Without them, in that same test session, use case 2 took 3.4 ms and use case 1 12.8 ms.
@@ -167,6 +170,58 @@ To be sure, each kept index was then dropped and put back in a rolled-back trans
   thumb of three (course 6.4), which is accepted because the table is written once per season and read all the time.
 - `tests/09_indexes.sql` holds the list of all indexes that do not come from a key. An index that is not on the list,
   or a missing one, makes the test fail, so no index can be added without a reason here.
+
+### Step 3: expression indexes
+
+An expression index stores the result of a calculation, sorted, instead of the columns themselves. PostgreSQL only
+uses it when the query contains exactly the same expression. This is Oracle's function-based index (course 7.10).
+
+**Tried and dropped: the team pair for head-to-head.** The two directions of a fixture have the same pair
+`(LEAST(home_team_id, away_team_id), GREATEST(home_team_id, away_team_id))`, so one search could replace two:
+
+```sql
+CREATE INDEX ... ON matches (least(home_team_id, away_team_id), greatest(home_team_id, away_team_id), match_date DESC);
+-- used by:  WHERE least(home_team_id, away_team_id) = <low id> AND greatest(home_team_id, away_team_id) = <high id>
+```
+
+| Head-to-head, 15 runs | Median |
+|---|---|
+| `perf/04_head_to_head.sql` (`OR` on the names), existing unique key | 0.091 ms |
+| The same matches with `LEAST/GREATEST` in the query, no index | 2.80 ms |
+| `LEAST/GREATEST` in the query, with the expression index | 0.099 ms |
+
+- Without the index, the `LEAST/GREATEST` query is 30 times slower than the `OR` query: a function on a column hides
+  that column from its normal index (`uq_matches_home_away_date`), so every match is read (course 6.6, `UPPER(job)`).
+- With the index it is fast again, but not faster than the `OR` query, which already finds each direction with one
+  short search in the unique key. The index would only add space and work on every insert. **Dropped.**
+
+**Kept: the total goals for the records page (use case 5).** The page sorts on `home_goals + away_goals`, a value
+that is not stored:
+
+```sql
+CREATE INDEX ix_matches_total_goals ON matches ((home_goals + away_goals), match_date);
+```
+
+| Most goals, 15 runs, in a rolled-back transaction | Median | Used? |
+|---|---|---|
+| No index | 15.92 ms | — |
+| `(home_goals, away_goals)`: the columns, not the total | 16.31 ms | no |
+| `((home_goals + away_goals), match_date)` | 0.104 ms | yes, kept |
+
+- **Without it**, all 18,754 matches are joined with their league, season and teams, the total is calculated for
+  each, and only then sorted to find the top 20.
+- **With it**, the index already holds the totals in order. PostgreSQL reads it backwards, from the highest total
+  down (`Index Scan Backward`), joins those 20 matches and stops. About 140 times faster, and no sort. A B-tree can be
+  read in both directions, so `DESC` in the index is not needed (course 7.8: only for a mix of directions).
+- **An index on the two columns does not help**: it is sorted on the home goals first, not on the total. The test
+  checks this as well: a sort on `home_goals` alone cannot use the expression index.
+- `match_date` as the second column gives the order between two matches with the same total, so that is read from the
+  index too.
+- **NULLs:** a match that is not played yet has no goals, so its total is NULL. In Oracle such a row is not in a
+  B-tree at all (course 6.6); PostgreSQL does store NULLs in a B-tree, and puts them first in a descending order. The
+  query therefore says `WHERE home_goals IS NOT NULL`.
+- `matches` now has five indexes (280 kB for this one). Every new or corrected score also updates this index; what
+  all the indexes together cost the import is measured at the end of this file.
 
 ## Plans
 
@@ -965,6 +1020,114 @@ Planning:
   Buffers: shared hit=56
 Planning Time: 2.790 ms
 Execution Time: 2.606 ms
+```
+
+</details>
+
+<details><summary>05_most_goals, before</summary>
+
+```text
+Limit  (cost=1585.35..1585.40 rows=20 width=63) (actual time=16.137..16.142 rows=20 loops=1)
+  Buffers: shared hit=165
+  ->  Sort  (cost=1585.35..1632.24 rows=18754 width=63) (actual time=16.136..16.139 rows=20 loops=1)
+        Sort Key: ((m.home_goals + m.away_goals)) DESC, m.match_date DESC
+        Sort Method: top-N heapsort  Memory: 27kB
+        Buffers: shared hit=165
+        ->  Hash Join  (cost=18.24..1086.32 rows=18754 width=63) (actual time=0.090..13.760 rows=18754 loops=1)
+              Hash Cond: (m.away_team_id = at.team_id)
+              Buffers: shared hit=165
+              ->  Hash Join  (cost=10.29..559.34 rows=18754 width=26) (actual time=0.046..8.593 rows=18754 loops=1)
+                    Hash Cond: (m.home_team_id = ht.team_id)
+                    Buffers: shared hit=162
+                    ->  Hash Join  (cost=2.34..501.22 rows=18754 width=21) (actual time=0.013..6.282 rows=18754 loops=1)
+                          Hash Cond: (m.season_id = s.season_id)
+                          Buffers: shared hit=159
+                          ->  Hash Join  (cost=1.18..421.03 rows=18754 width=21) (actual time=0.007..3.946 rows=18754 loops=1)
+                                Hash Cond: (m.competition_id = c.competition_id)
+                                Buffers: shared hit=158
+                                ->  Seq Scan on matches m  (cost=0.00..344.54 rows=18754 width=20) (actual time=0.002..1.542 rows=18754 loops=1)
+                                      Filter: (home_goals IS NOT NULL)
+                                      Buffers: shared hit=157
+                                ->  Hash  (cost=1.08..1.08 rows=8 width=5) (actual time=0.003..0.004 rows=8 loops=1)
+                                      Buckets: 1024  Batches: 1  Memory Usage: 9kB
+                                      Buffers: shared hit=1
+                                      ->  Seq Scan on competitions c  (cost=0.00..1.08 rows=8 width=5) (actual time=0.002..0.002 rows=8 loops=1)
+                                            Buffers: shared hit=1
+                          ->  Hash  (cost=1.07..1.07 rows=7 width=4) (actual time=0.003..0.003 rows=7 loops=1)
+                                Buckets: 1024  Batches: 1  Memory Usage: 9kB
+                                Buffers: shared hit=1
+                                ->  Seq Scan on seasons s  (cost=0.00..1.07 rows=7 width=4) (actual time=0.001..0.002 rows=7 loops=1)
+                                      Buffers: shared hit=1
+                    ->  Hash  (cost=5.20..5.20 rows=220 width=13) (actual time=0.032..0.032 rows=220 loops=1)
+                          Buckets: 1024  Batches: 1  Memory Usage: 19kB
+                          Buffers: shared hit=3
+                          ->  Seq Scan on teams ht  (cost=0.00..5.20 rows=220 width=13) (actual time=0.001..0.014 rows=220 loops=1)
+                                Buffers: shared hit=3
+              ->  Hash  (cost=5.20..5.20 rows=220 width=13) (actual time=0.039..0.039 rows=220 loops=1)
+                    Buckets: 1024  Batches: 1  Memory Usage: 19kB
+                    Buffers: shared hit=3
+                    ->  Seq Scan on teams at  (cost=0.00..5.20 rows=220 width=13) (actual time=0.005..0.019 rows=220 loops=1)
+                          Buffers: shared hit=3
+Planning:
+  Buffers: shared hit=30
+Planning Time: 1.023 ms
+Execution Time: 16.178 ms
+```
+
+</details>
+
+<details><summary>05_most_goals, after</summary>
+
+```text
+Limit  (cost=1.13..4.82 rows=20 width=63) (actual time=0.013..0.118 rows=20 loops=1)
+  Buffers: shared hit=155
+  ->  Nested Loop  (cost=1.13..3456.70 rows=18754 width=63) (actual time=0.012..0.116 rows=20 loops=1)
+        Buffers: shared hit=155
+        ->  Nested Loop  (cost=0.85..2456.42 rows=18754 width=26) (actual time=0.010..0.090 rows=20 loops=1)
+              Buffers: shared hit=98
+              ->  Nested Loop  (cost=0.57..1925.00 rows=18754 width=21) (actual time=0.008..0.065 rows=20 loops=1)
+                    Buffers: shared hit=44
+                    ->  Nested Loop  (cost=0.43..1485.10 rows=18754 width=21) (actual time=0.006..0.024 rows=20 loops=1)
+                          Buffers: shared hit=34
+                          ->  Index Scan Backward using ix_matches_total_goals on matches m  (cost=0.29..1042.26 rows=18754 width=20) (actual time=0.003..0.011 rows=20 loops=1)
+                                Filter: (home_goals IS NOT NULL)
+                                Buffers: shared hit=22
+                          ->  Memoize  (cost=0.14..0.16 rows=1 width=5) (actual time=0.000..0.000 rows=1 loops=20)
+                                Cache Key: m.competition_id
+                                Cache Mode: logical
+                                Hits: 14  Misses: 6  Evictions: 0  Overflows: 0  Memory Usage: 1kB
+                                Buffers: shared hit=12
+                                ->  Index Scan using pk_competitions_competition_id on competitions c  (cost=0.13..0.15 rows=1 width=5) (actual time=0.001..0.001 rows=1 loops=6)
+                                      Index Cond: (competition_id = m.competition_id)
+                                      Buffers: shared hit=12
+                    ->  Memoize  (cost=0.14..0.16 rows=1 width=4) (actual time=0.002..0.002 rows=1 loops=20)
+                          Cache Key: m.season_id
+                          Cache Mode: logical
+                          Hits: 15  Misses: 5  Evictions: 0  Overflows: 0  Memory Usage: 1kB
+                          Buffers: shared hit=10
+                          ->  Index Scan using pk_seasons_season_id on seasons s  (cost=0.13..0.15 rows=1 width=4) (actual time=0.001..0.001 rows=1 loops=5)
+                                Index Cond: (season_id = m.season_id)
+                                Buffers: shared hit=10
+              ->  Memoize  (cost=0.28..0.30 rows=1 width=13) (actual time=0.001..0.001 rows=1 loops=20)
+                    Cache Key: m.home_team_id
+                    Cache Mode: logical
+                    Hits: 2  Misses: 18  Evictions: 0  Overflows: 0  Memory Usage: 3kB
+                    Buffers: shared hit=54
+                    ->  Index Scan using pk_teams_team_id on teams ht  (cost=0.27..0.29 rows=1 width=13) (actual time=0.001..0.001 rows=1 loops=18)
+                          Index Cond: (team_id = m.home_team_id)
+                          Buffers: shared hit=54
+        ->  Memoize  (cost=0.28..0.30 rows=1 width=13) (actual time=0.001..0.001 rows=1 loops=20)
+              Cache Key: m.away_team_id
+              Cache Mode: logical
+              Hits: 1  Misses: 19  Evictions: 0  Overflows: 0  Memory Usage: 3kB
+              Buffers: shared hit=57
+              ->  Index Scan using pk_teams_team_id on teams at  (cost=0.27..0.29 rows=1 width=13) (actual time=0.001..0.001 rows=1 loops=19)
+                    Index Cond: (team_id = m.away_team_id)
+                    Buffers: shared hit=57
+Planning:
+  Buffers: shared hit=30
+Planning Time: 0.857 ms
+Execution Time: 0.138 ms
 ```
 
 </details>
