@@ -29,6 +29,7 @@ when it makes its use case faster; one that does not help is dropped, and the re
 | 1 | [`01_team_season.sql`](../perf/01_team_season.sql) | Every match of Arsenal in 2024/25, model next to the closing odds | 190 |
 | 2 | [`02_matchday.sql`](../perf/02_matchday.sql) | Every match of the Premier League on 24 May 2026, model next to the closing odds | 50 |
 | 3 | [`03_track_record_league.sql`](../perf/03_track_record_league.sql) | Track record of the Premier League per season and market, calculated live | 12 |
+| 3 | [`03_track_record_stored.sql`](../perf/03_track_record_stored.sql) | The same 12 rows, read from `mv_track_record`, as the web app does | 12 |
 | 4 | [`04_head_to_head.sql`](../perf/04_head_to_head.sql) | Every match between Arsenal and Chelsea, newest first | 14 |
 | 5 | [`05_most_goals.sql`](../perf/05_most_goals.sql) | The 20 matches with the most goals, over all leagues and seasons (added in step 3) | 20 |
 
@@ -62,6 +63,8 @@ matter for the use cases:
 | 1 Team season | after indexes | `LATERAL` + `ix_matches_season` | 11.6 ms | 11.1–12.6 ms | Index Scan on `ix_matches_season`: 2,676 matches in 27 of the 157 pages | hit 3,883 |
 | 3 Track record of one league | after indexes | the indexes on `matches` | 175.5 ms | 172.7–185.9 ms | Unchanged: the new indexes are not used | hit 168,335; temp read 943, written 944 |
 | 4 Head-to-head | after indexes | the indexes on `matches` | 0.095 ms | 0.092–0.206 ms | Unchanged: `uq_matches_home_away_date` | hit 80 |
+| 3 Track record, stored | `mv_track_record`, plain refresh | keys only | 0.029 ms | 0.026–0.055 ms | Seq Scan on `mv_track_record`: 96 rows in 1 page | hit 1 |
+| 3 Track record, stored | `mv_track_record`, after 15 concurrent refreshes | + `uq_mv_track_record_...` | 0.031 ms | 0.022–0.037 ms | Seq Scan on `mv_track_record`: 96 rows in 17 pages | hit 17 |
 | 5 Most goals | before | keys and the indexes above | 16.0 ms | 15.8–16.2 ms | Seq Scan on all 18,754 matches, joined, then a top-N sort | hit 165 |
 | 5 Most goals | after | + `ix_matches_total_goals` | 0.114 ms | 0.101–0.157 ms | Index Scan Backward on `ix_matches_total_goals`, stops after 20 rows; no sort | hit 155 |
 
@@ -222,6 +225,49 @@ CREATE INDEX ix_matches_total_goals ON matches ((home_goals + away_goals), match
   query therefore says `WHERE home_goals IS NOT NULL`.
 - `matches` now has five indexes (280 kB for this one). Every new or corrected score also updates this index; what
   all the indexes together cost the import is measured at the end of this file.
+
+### Step 4: the track record, stored and refreshed without blocking
+
+**Live or stored.** Calculated live, the track record of one league takes 175 ms (use case 3): all 81,295 predictions
+are aggregated before the league is known, and a league is one eighth of the data, so no index makes that selective.
+`ix_matches_competition_date` could find the league's matches, but the planner rightly does not use it. The
+materialized view `mv_track_record` has done that work in advance: reading the same 12 rows takes **0.029 ms**, about
+6,000 times faster. Both give exactly the same rows (checked with `EXCEPT`). An index on the view itself would not
+help: 96 rows fit in 1 page, below the rule of thumb of about 200 rows (course 6.4).
+
+**The cost moves to the refresh.** `CALL refresh_track_record()` recalculates everything. The question is not how fast
+that is, but what the web app notices meanwhile.
+
+| Refresh, 7 runs after 1 warm-up | Median | Min–max | Lock on `mv_track_record` | Can the web app read meanwhile? |
+|---|---|---|---|---|
+| `REFRESH MATERIALIZED VIEW` | 225.0 ms | 223.0–226.6 ms | `AccessExclusiveLock` | no, it waits until the refresh commits |
+| `REFRESH MATERIALIZED VIEW CONCURRENTLY` | 218.3 ms | 217.3–222.6 ms | `ExclusiveLock` | yes, it sees the old result |
+| `CALL refresh_track_record()` as `xedge_model_job` (now `CONCURRENTLY`) | 219.4 ms | 216.5–224.4 ms | `ExclusiveLock` | yes |
+
+- A plain refresh empties the stored result and fills it again, and locks it for everyone, readers too. With
+  `CONCURRENTLY`, PostgreSQL calculates the new result next to the old one, compares them and only changes the rows
+  that differ. Readers keep seeing the old result until the refresh commits. `ExclusiveLock` only stops a second
+  refresh at the same time.
+- **The unique index is required for that comparison:** PostgreSQL must know which new row belongs to which old row.
+  `uq_mv_track_record_version_league_season_market` is on the four columns of the `GROUP BY`. It also guarantees one
+  row per version, league, season and market. It is in `sql/13_track_record.sql`, next to the view, because the
+  procedure cannot work without it.
+- **Here both are equally fast.** Almost all the time goes into calculating the 96 rows; changing them is little work.
+  In fact every row changes on every refresh, because `refreshed_at` is the time of the refresh, so `CONCURRENTLY`
+  replaces all 96 rows each time. With thousands of rows, `CONCURRENTLY` would be slower than a plain refresh, because
+  it compares and then changes row by row. That is the price for not blocking readers. It is a choice for concurrency,
+  not for speed (decision 2026-12-19).
+- **Side effect: the view grows a little.** A plain refresh writes a new, compact file. `CONCURRENTLY` changes rows,
+  and in PostgreSQL a changed row is a new version; the old one stays until `VACUUM` (or autovacuum) frees its space
+  for reuse. After about 15 refreshes the view used 17 pages instead of 1 (136 kB), with no dead rows left. Reading it
+  still takes 0.03 ms. On a big table this would need watching; here it does not matter.
+- **A right was needed for it.** `CONCURRENTLY` puts the difference in a temporary table. The procedure runs as
+  `xedge_admin` (SECURITY DEFINER), and Phase 6 had given nobody `TEMPORARY`, so the first call as the model gave
+  "permission denied to create temporary tables". Only `xedge_admin` got `TEMPORARY`; see
+  [`security.md`](security.md). `tests/08_security.sql` checks the exact rights on the database.
+- **Shown live** with [`scripts/refresh_lock_demo.sh`](../scripts/refresh_lock_demo.sh): during a plain refresh the
+  web app gives up after its 1-second `lock_timeout` ("canceling statement due to lock timeout"); during
+  `refresh_track_record()` it reads the 96 rows in about 1 ms.
 
 ## Plans
 
@@ -1128,6 +1174,40 @@ Planning:
   Buffers: shared hit=30
 Planning Time: 0.857 ms
 Execution Time: 0.138 ms
+```
+
+</details>
+
+<details><summary>03_track_record_stored, before the concurrent refreshes</summary>
+
+```text
+Sort  (cost=2.42..2.45 rows=12 width=32) (actual time=0.021..0.022 rows=12 loops=1)
+  Sort Key: season_start_year, market_code
+  Sort Method: quicksort  Memory: 25kB
+  Buffers: shared hit=1
+  ->  Seq Scan on mv_track_record  (cost=0.00..2.20 rows=12 width=32) (actual time=0.008..0.015 rows=12 loops=1)
+        Filter: (competition_code = 'E0'::text)
+        Rows Removed by Filter: 84
+        Buffers: shared hit=1
+Planning Time: 0.018 ms
+Execution Time: 0.047 ms
+```
+
+</details>
+
+<details><summary>03_track_record_stored, after 15 concurrent refreshes</summary>
+
+```text
+Sort  (cost=18.42..18.45 rows=12 width=32) (actual time=0.022..0.023 rows=12 loops=1)
+  Sort Key: season_start_year, market_code
+  Sort Method: quicksort  Memory: 25kB
+  Buffers: shared hit=17
+  ->  Seq Scan on mv_track_record  (cost=0.00..18.20 rows=12 width=32) (actual time=0.008..0.016 rows=12 loops=1)
+        Filter: (competition_code = 'E0'::text)
+        Rows Removed by Filter: 84
+        Buffers: shared hit=17
+Planning Time: 0.024 ms
+Execution Time: 0.029 ms
 ```
 
 </details>
