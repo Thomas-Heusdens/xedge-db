@@ -1,4 +1,4 @@
--- Tests for the indexes in sql/18_indexes.sql.
+-- Tests for the indexes in sql/18_indexes.sql and the unique index of mv_track_record in sql/13_track_record.sql.
 -- Everything runs in one transaction that is rolled back at the end.
 --
 -- Two kinds of checks:
@@ -24,7 +24,11 @@ BEGIN
         ('ix_matches_season',
          'CREATE INDEX ix_matches_season ON public.matches USING btree (season_id)'),
         ('ix_matches_total_goals',
-         'CREATE INDEX ix_matches_total_goals ON public.matches USING btree (((home_goals + away_goals)), match_date)');
+         'CREATE INDEX ix_matches_total_goals ON public.matches USING btree (((home_goals + away_goals)), match_date)'),
+        -- In sql/13_track_record.sql: REFRESH ... CONCURRENTLY cannot work without it
+        ('uq_mv_track_record_version_league_season_market',
+         'CREATE UNIQUE INDEX uq_mv_track_record_version_league_season_market ON public.mv_track_record '
+         'USING btree (model_version, competition_code, season_start_year, market_code)');
 
     CREATE TEMP TABLE actual_indexes ON COMMIT DROP AS
     SELECT c.relname::text AS name, pg_get_indexdef(i.indexrelid) AS definition
@@ -54,9 +58,11 @@ DECLARE
     wrong text;
 BEGIN
     SELECT string_agg(c.relname, ', ') INTO wrong
-    FROM pg_class c
+    FROM pg_index i
+    JOIN pg_class c     ON c.oid = i.indexrelid
     JOIN pg_namespace n ON n.oid = c.relnamespace
-    WHERE c.relkind = 'i' AND n.nspname = 'public' AND c.relname LIKE 'ix\_%'
+    WHERE n.nspname IN ('public', 'staging')
+      AND NOT EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conindid = i.indexrelid)
       AND coalesce(obj_description(c.oid, 'pg_class'), '') NOT LIKE 'Use case %';
     IF wrong IS NOT NULL THEN
         RAISE EXCEPTION 'index without a comment naming its use case: %', wrong;

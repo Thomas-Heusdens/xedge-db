@@ -39,7 +39,7 @@ takes them all away.
 | Default right of PUBLIC | Now |
 |---|---|
 | Connect to the database | Only the three groups (`CONNECT`) |
-| Make temporary tables | Nobody but the superuser |
+| Make temporary tables | Only the owner `xedge_admin`, for `refresh_track_record` (see below) |
 | Look inside the schema `public` | Only the four groups (`USAGE`) |
 | Run every function and procedure | Only the role that needs it (`EXECUTE`) |
 
@@ -128,6 +128,10 @@ whoever calls it. The caller then gets this one action, not the rights behind it
   probabilities.
 - **`refresh_track_record`**. `REFRESH MATERIALIZED VIEW` is only allowed for the owner, and PostgreSQL 16 has no
   separate right for it. The model may run this one refresh, and nothing else as the owner.
+  Since Phase 7 it refreshes `CONCURRENTLY`, so the web app is not blocked (see [`performance.md`](performance.md)).
+  That puts the difference between the old and the new result in a temporary table, so `xedge_admin` has
+  `TEMPORARY` on the database. Nobody can log in as `xedge_admin` and it has no members, so the right is only used
+  inside its two SECURITY DEFINER routines; the three programs still cannot make temporary tables.
 
 Both have a fixed `search_path = public, pg_temp`. Otherwise a caller could put their own table or function with the
 same name in front of ours, and it would run with the owner's rights.

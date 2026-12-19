@@ -46,6 +46,10 @@ BEGIN
     -- The name of the database comes from .env, so it is filled in here
     EXECUTE format('REVOKE ALL ON DATABASE %I FROM PUBLIC', current_database());
     EXECUTE format('GRANT CONNECT ON DATABASE %I TO xedge_importer, xedge_model, xedge_webapp', current_database());
+    -- REFRESH MATERIALIZED VIEW CONCURRENTLY puts the difference between the old and the new result in a temporary
+    -- table. refresh_track_record runs as xedge_admin (SECURITY DEFINER, part 6), so only xedge_admin gets TEMPORARY.
+    -- Nobody can log in as xedge_admin and it has no members, so no program can make temporary tables itself.
+    EXECUTE format('GRANT TEMPORARY ON DATABASE %I TO xedge_admin', current_database());
 END;
 $$;
 
