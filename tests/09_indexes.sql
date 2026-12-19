@@ -22,7 +22,9 @@ BEGIN
         ('ix_matches_competition_date',
          'CREATE INDEX ix_matches_competition_date ON public.matches USING btree (competition_id, match_date)'),
         ('ix_matches_season',
-         'CREATE INDEX ix_matches_season ON public.matches USING btree (season_id)');
+         'CREATE INDEX ix_matches_season ON public.matches USING btree (season_id)'),
+        ('ix_matches_total_goals',
+         'CREATE INDEX ix_matches_total_goals ON public.matches USING btree (((home_goals + away_goals)), match_date)');
 
     CREATE TEMP TABLE actual_indexes ON COMMIT DROP AS
     SELECT c.relname::text AS name, pg_get_indexdef(i.indexrelid) AS definition
@@ -93,5 +95,25 @@ SELECT pg_temp.plan_uses(
     $$SELECT match_id FROM matches
       WHERE season_id = (SELECT min(season_id) FROM seasons)$$,
     'ix_matches_season');
+
+-- Use case 5: sorted on the total goals, highest first. The index gives the order, so no sort is needed
+SELECT pg_temp.plan_uses(
+    $$SELECT match_id FROM matches
+      WHERE home_goals IS NOT NULL
+      ORDER BY home_goals + away_goals DESC, match_date DESC
+      LIMIT 20$$,
+    'ix_matches_total_goals');
+
+-- An expression index is only used for exactly its expression: the same sort on the home goals alone cannot use it
+DO $$
+DECLARE
+    plan text;
+BEGIN
+    EXPLAIN (FORMAT JSON) SELECT match_id FROM matches ORDER BY home_goals DESC LIMIT 20 INTO plan;
+    IF plan LIKE '%ix_matches_total_goals%' THEN
+        RAISE EXCEPTION 'ix_matches_total_goals should not serve a sort on home_goals alone: %', plan;
+    END IF;
+END;
+$$;
 
 ROLLBACK;

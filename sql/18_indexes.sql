@@ -20,3 +20,12 @@ COMMENT ON INDEX ix_matches_competition_date IS 'Use case 2 (perf/02_matchday.sq
 CREATE INDEX ix_matches_season ON matches (season_id);
 
 COMMENT ON INDEX ix_matches_season IS 'Use case 1 (perf/01_team_season.sql): the matches of one season, stored next to each other. Measured in docs/performance.md';
+
+-- Use case 5, the records page: the matches with the most goals (perf/05_most_goals.sql).
+-- An expression index: it stores the result of home_goals + away_goals, sorted, instead of the columns themselves.
+-- The planner reads it from the highest total down and stops after 20 rows, so nothing has to be added up or sorted.
+-- It is only used when the query has exactly the same expression. An index on (home_goals, away_goals) is sorted on
+-- the home goals, not on the total, so it does not help (tried, docs/performance.md).
+CREATE INDEX ix_matches_total_goals ON matches ((home_goals + away_goals), match_date);
+
+COMMENT ON INDEX ix_matches_total_goals IS 'Use case 5 (perf/05_most_goals.sql): the matches with the most goals, newest first. Measured in docs/performance.md';
