@@ -52,6 +52,15 @@ their own followed matches. It is rolled back too, and checks that nothing is le
 docker compose exec -T db psql -X -U postgres -d xedge < scripts/rls_demo.sql
 ```
 
+## Performance
+
+Measure one use case from `perf/` 7 times (or N times) and print the median and the plan. Needs the full data. The
+results are in [`docs/performance.md`](docs/performance.md).
+
+```bash
+./scripts/measure_query.sh perf/02_matchday.sql [runs]
+```
+
 ## Structure
 
 | Folder | Content |
@@ -59,7 +68,8 @@ docker compose exec -T db psql -X -U postgres -d xedge < scripts/rls_demo.sql
 | `sql/` | Numbered SQL files, run in order |
 | `scripts/` | Scripts to rebuild, load and test the database, and reports on the data |
 | `tests/` | SQL tests that check whether the database refuses bad data, and imports and calculates correctly |
-| `docs/` | Design of the database, roles and rights ([`security.md`](docs/security.md)), description of the dataset and the sources used |
+| `perf/` | The queries of the performance use cases, measured with `scripts/measure_query.sh` |
+| `docs/` | Design of the database, roles and rights ([`security.md`](docs/security.md)), performance ([`performance.md`](docs/performance.md)), description of the dataset and the sources used |
 
 ## Data
 
