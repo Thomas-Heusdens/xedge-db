@@ -269,6 +269,9 @@ and the tables can change later without changing the app.
 
 - **A view on a view.** `v_match_probabilities` is built on `v_matches` and `v_market_probabilities`, so the joins and the
   margin calculation are written once.
+- **The closing odds per match (`LATERAL`).** `v_match_probabilities` reads the closing odds of each match and market
+  separately. So a filter on a league, a date or a team only reads the odds of those matches, through the primary key
+  of `odds`. Reading every row of the view is slower because of this; see [`performance.md`](performance.md).
 - **The margin per market with a window.** `remove_margin` needs all odds of the same match, market, source and moment.
   `array_agg(odd) OVER (PARTITION BY ...)` gives every odd that list without grouping the rows away.
 - **A missing stadium or prediction keeps the match.** A team without a stadium (8 teams, 306 home matches) and a match
@@ -306,17 +309,19 @@ only changes when it is refreshed.
 
 ### Measurements
 
-Without extra indexes, on the full data (18,754 matches, 613,996 odds, 81,295 predictions):
+The first measurements, made while the views were built, on the full data (18,754 matches, 613,996 odds, 81,295
+predictions):
 
 | Query | Time |
 |---|---|
 | `v_match_probabilities` for one match | about 5 ms |
-| `v_match_probabilities`, all 93,770 rows | about 2 s |
+| `v_match_probabilities`, all 93,770 rows | about 2 s (about 4 s since the `LATERAL` change) |
 | `CALL refresh_track_record()` | about 0.2 s |
 | Reading `mv_track_record` | under 1 ms |
 
 One match is fast because the filter on `match_id` reaches the primary key of `odds` inside the view, so only the
-15 odds of that match are read.
+15 odds of that match are read. The full measurements, with the use cases of the web app, the indexes and the plans,
+are in [`performance.md`](performance.md).
 
 ### Checks
 
