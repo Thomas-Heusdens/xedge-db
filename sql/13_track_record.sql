@@ -48,13 +48,23 @@ COMMENT ON COLUMN mv_track_record.accuracy IS 'Share of matches in which the out
 COMMENT ON COLUMN mv_track_record.brier_score IS 'Average Brier score per outcome row. 0 is perfect, lower is better';
 COMMENT ON COLUMN mv_track_record.refreshed_at IS 'When the stored result was calculated: everything that changed later is not in it yet';
 
+-- One row per model version, league, season and market. REFRESH ... CONCURRENTLY needs a unique index without a
+-- WHERE on plain columns: it compares the new result with the stored one row by row, and must know which row is which.
+-- It lives here and not in 18_indexes.sql, because refresh_track_record() cannot work without it.
+CREATE UNIQUE INDEX uq_mv_track_record_version_league_season_market
+    ON mv_track_record (model_version, competition_code, season_start_year, market_code);
+
+COMMENT ON INDEX uq_mv_track_record_version_league_season_market IS 'Use case 3 (perf/03_track_record_stored.sql): lets refresh_track_record() refresh without blocking readers. Also guarantees one row per version, league, season and market';
+
 -- Calculates the stored track record again. Call it after compute_baseline_v0 and after scores change.
+-- CONCURRENTLY: the new result is calculated next to the old one and only the rows that differ are changed, so the
+-- web app can keep reading the old result during the refresh. Without it, REFRESH locks the view for readers too.
 -- It does not COMMIT: the caller decides.
 CREATE PROCEDURE refresh_track_record()
 LANGUAGE plpgsql AS $$
 BEGIN
-    REFRESH MATERIALIZED VIEW mv_track_record;
+    REFRESH MATERIALIZED VIEW CONCURRENTLY mv_track_record;
 END;
 $$;
 
-COMMENT ON PROCEDURE refresh_track_record() IS 'Refreshes mv_track_record. Run it after new predictions or corrected scores';
+COMMENT ON PROCEDURE refresh_track_record() IS 'Refreshes mv_track_record without blocking its readers. Run it after new predictions or corrected scores';

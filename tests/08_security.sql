@@ -104,6 +104,27 @@ BEGIN
 END;
 $$;
 
+-- --- 1d. Rights on the database -----------------------------------------------------------
+
+-- The three groups (and so their login roles) may connect. Only xedge_admin may make temporary tables: REFRESH ...
+-- CONCURRENTLY in refresh_track_record needs one, and that procedure runs as xedge_admin. No program may make them
+DO $$
+DECLARE
+    rights text;
+BEGIN
+    SELECT string_agg(r.rolname || ' ' || p.privilege, ', ' ORDER BY r.rolname, p.privilege) INTO rights
+    FROM pg_roles r
+    CROSS JOIN unnest(ARRAY['CONNECT', 'TEMPORARY']) AS p (privilege)
+    WHERE r.rolname LIKE 'xedge\_%' AND r.rolname <> 'xedge_test_stranger'
+      AND has_database_privilege(r.rolname, current_database(), p.privilege);
+    IF rights IS DISTINCT FROM
+       'xedge_admin TEMPORARY, xedge_import_job CONNECT, xedge_importer CONNECT, xedge_model CONNECT, '
+       'xedge_model_job CONNECT, xedge_webapp CONNECT, xedge_webapp_app CONNECT' THEN
+        RAISE EXCEPTION 'unexpected rights on the database: %', rights;
+    END IF;
+END;
+$$;
+
 -- --- 2. Privilege matrix -------------------------------------------------------------------
 
 CREATE TEMP TABLE expected_rights (role text, object text, privilege text) ON COMMIT DROP;
