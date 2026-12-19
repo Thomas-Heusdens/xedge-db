@@ -84,15 +84,21 @@ LEFT JOIN predictions p
        ON p.match_id = m.match_id AND p.market_id = o.market_id
       AND p.outcome_code = o.outcome_code AND p.model_version_id = mv.model_version_id
 -- Closing odds only: the last odd before kick-off holds the most information. Not the market maximum (see v_market_probabilities)
-LEFT JOIN (SELECT match_id, market_id, outcome_code,
-                  max(odd)                     FILTER (WHERE source_code = 'B365') AS b365_odd,
-                  max(margin_free_probability) FILTER (WHERE source_code = 'B365') AS b365_probability,
-                  max(odd)                     FILTER (WHERE source_code = 'Avg')  AS avg_odd,
-                  max(margin_free_probability) FILTER (WHERE source_code = 'Avg')  AS avg_probability
-           FROM v_market_probabilities
-           WHERE is_closing
-           GROUP BY match_id, market_id, outcome_code) mp
-       ON mp.match_id = m.match_id AND mp.market_id = o.market_id AND mp.outcome_code = o.outcome_code;
+-- LATERAL: the subquery runs once per row and sees its match and market. Those fixed values reach the primary key
+-- of odds inside v_market_probabilities, so only the odds of this match are read. A filter on a league, a date or a
+-- team then costs a few ms instead of reading every closing odd (docs/performance.md, use cases 1 and 2).
+-- Without odds the aggregate still gives one row, with empty values, so the LEFT JOIN keeps every outcome.
+LEFT JOIN LATERAL (
+    SELECT max(vmp.odd)                     FILTER (WHERE vmp.source_code = 'B365') AS b365_odd,
+           max(vmp.margin_free_probability) FILTER (WHERE vmp.source_code = 'B365') AS b365_probability,
+           max(vmp.odd)                     FILTER (WHERE vmp.source_code = 'Avg')  AS avg_odd,
+           max(vmp.margin_free_probability) FILTER (WHERE vmp.source_code = 'Avg')  AS avg_probability
+    FROM v_market_probabilities vmp
+    WHERE vmp.match_id = m.match_id
+      AND vmp.market_id = o.market_id
+      AND vmp.is_closing
+      AND vmp.outcome_code = o.outcome_code
+) mp ON true;
 
 COMMENT ON VIEW v_match_probabilities IS 'One row per match, outcome and model version: the probability of the model next to the closing odds of Bet365 and the market average, without their margin. Historical comparison only';
 COMMENT ON COLUMN v_match_probabilities.outcome_occurred IS 'Did this outcome happen? Empty when the match is not played yet';
