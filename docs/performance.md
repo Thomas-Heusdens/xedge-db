@@ -3,6 +3,29 @@
 Five questions the web app really asks, measured before and after each index or change. An index is only kept
 when it makes its use case faster; one that does not help is dropped, and the reason is written down here.
 
+## Summary
+
+Measured at the end, on a database rebuilt from zero with `reset_db.sh` and the load scripts, 7 runs each:
+
+| Use case | Before | Now | What made the difference |
+|---|---|---|---|
+| 1 Team page | 1,427.2 ms | 10.7 ms | `LATERAL` in `v_match_probabilities`, then `ix_matches_season` |
+| 2 Matchday page | 1,428.2 ms | 2.7 ms | `LATERAL` in `v_match_probabilities`, then `ix_matches_competition_date` |
+| 3 Track record of one league | 177.5 ms live | 0.030 ms stored | The materialized view `mv_track_record`; no index helps the live query |
+| 4 Head-to-head | 0.093 ms | 0.094 ms | Nothing needed: the unique key `uq_matches_home_away_date` |
+| 5 Most goals | 16.0 ms | 0.109 ms | The expression index `ix_matches_total_goals` |
+
+Kept: three indexes on `matches` and one unique index on `mv_track_record`. Dropped after measuring: a partial
+index on the closing odds (two forms), an index on the away team, the date alone or first in the matchday index, and
+an expression index on the team pair. The reasons are below.
+
+| Index added in Phase 7 | Columns | File | Use case |
+|---|---|---|---|
+| `ix_matches_competition_date` | `matches (competition_id, match_date)` | `sql/18_indexes.sql` | 2 |
+| `ix_matches_season` | `matches (season_id)` | `sql/18_indexes.sql` | 1 |
+| `ix_matches_total_goals` | `matches ((home_goals + away_goals), match_date)` | `sql/18_indexes.sql` | 5 |
+| `uq_mv_track_record_version_league_season_market` | `mv_track_record (model_version, competition_code, season_start_year, market_code)` | `sql/13_track_record.sql` | 3, refresh without blocking readers |
+
 ## How we measure
 
 - The queries are in [`perf/`](../perf/), one use case per file, so "before" and "after" run exactly the same SQL.
@@ -67,6 +90,12 @@ matter for the use cases:
 | 3 Track record, stored | `mv_track_record`, after 15 concurrent refreshes | + `uq_mv_track_record_...` | 0.031 ms | 0.022–0.037 ms | Seq Scan on `mv_track_record`: 96 rows in 17 pages | hit 17 |
 | 5 Most goals | before | keys and the indexes above | 16.0 ms | 15.8–16.2 ms | Seq Scan on all 18,754 matches, joined, then a top-N sort | hit 165 |
 | 5 Most goals | after | + `ix_matches_total_goals` | 0.114 ms | 0.101–0.157 ms | Index Scan Backward on `ix_matches_total_goals`, stops after 20 rows; no sort | hit 155 |
+| 1 Team season | final, after a rebuild | everything above | 10.7 ms | 10.4–11.3 ms | `ix_matches_season`, primary key of `odds` 190 times | hit 1,943 |
+| 2 Matchday | final, after a rebuild | everything above | 2.7 ms | 2.5–3.4 ms | `ix_matches_competition_date`, primary key of `odds` 50 times | hit 519 |
+| 3 Track record, live | final, after a rebuild | everything above | 178.4 ms | 177.2–188.6 ms | Unchanged | hit 169,517; temp read 943, written 944 |
+| 3 Track record, stored | final, after a rebuild | everything above | 0.030 ms | 0.025–0.075 ms | Seq Scan on `mv_track_record` | hit 3 |
+| 4 Head-to-head | final, after a rebuild | everything above | 0.094 ms | 0.088–0.146 ms | `uq_matches_home_away_date` | hit 80 |
+| 5 Most goals | final, after a rebuild | everything above | 0.109 ms | 0.102–0.165 ms | `ix_matches_total_goals` | hit 155 |
 
 The partial indexes were tried in a transaction that was rolled back, so they never existed outside the test.
 Without them, in that same test session, use case 2 took 3.4 ms and use case 1 12.8 ms.
@@ -268,6 +297,62 @@ that is, but what the web app notices meanwhile.
 - **Shown live** with [`scripts/refresh_lock_demo.sh`](../scripts/refresh_lock_demo.sh): during a plain refresh the
   web app gives up after its 1-second `lock_timeout` ("canceling statement due to lock timeout"); during
   `refresh_track_record()` it reads the 96 rows in about 1 ms.
+
+### What the indexes cost when writing
+
+An index makes reading faster and writing slower: every new row must also be put in every index (course 6.3). The
+database was rebuilt from zero twice, once without the three new indexes on `matches` and once with them, and each
+step was timed (including about 0.5 s to start `psql` in the container):
+
+| Step | Without the 3 new indexes | With them |
+|---|---|---|
+| `load_football_data.sh` (all 56 CSV files) | 64.81 s | 64.49 s |
+| `load_wikidata.sh` | 1.61 s | 1.29 s |
+| `CALL calculate_elo()` | 2.02 s | 2.01 s |
+| `CALL compute_baseline_v0()` | 3.63 s | 3.31 s |
+| `CALL refresh_track_record()` | 0.91 s | 0.89 s |
+| Building the 3 indexes after the load | 0.74 s | — |
+
+Both builds end with exactly the same data: 18,754 matches, 613,996 odds, 81,295 predictions with an average Brier
+score of 0.22955, and 96 track-record rows. The differences are noise: the import is dominated by the 613,996 odds,
+and the new indexes are all on `matches`, which gets 18,754 rows.
+
+To see the cost itself, all 18,754 matches were inserted into an empty copy of `matches`, in a rolled-back
+transaction, 7 runs each:
+
+| Copy of `matches` with | Median | Min–max |
+|---|---|---|
+| Only the primary key and the unique fixture | 47.6 ms | 42.9–72.9 ms |
+| All 5 indexes | 113.0 ms | 85.9–120.1 ms |
+| Building the 3 new indexes once, on the full table | 31.4 ms (11.6 + 7.4 + 12.4) | — |
+
+- With all five indexes, an insert is about 2.4 times slower: 6.0 µs per match instead of 2.5 µs. That is the price
+  of course 6.3, made visible.
+- Building the three indexes once after the load (31 ms) is cheaper than keeping them up to date row by row (65 ms):
+  the advice of course 6.7 for bulk loads. Here it would save 34 ms in a 64-second import, so the load scripts were
+  not changed: the indexes are made by `sql/18_indexes.sql` before the data, like every other object.
+- `odds`, the biggest table and the one written most, got no new index. That was a result of measuring, not a rule,
+  but it is the right place to be careful: every index there would be updated 613,996 times per load.
+
+## Conclusions
+
+1. **First look at the plan, then at indexes.** The two slowest pages (1.4 s each) did not miss an index. The view did
+   not let the filter reach the index that already existed. Changing the shape of the query (`LATERAL`) made them 115
+   to 390 times faster without one new index. An index only helps when the query gives it a value to search for.
+2. **An index is kept only when its use case gets faster.** Six variants were dropped. Some were not used at all (the
+   away team, the columns instead of the total), others were used but not faster (the partial index on the closing
+   odds, the team pair). "Used" is not the same as "useful".
+3. **Selectivity and physical order decide together.** A season is 14% of the matches, normally too many for an index,
+   but the matches are stored season by season (correlation 1.000), so the index reads 27 of the 157 pages.
+4. **Column order in a composite index matters for ranges, not for two `=` conditions.** `(competition_id,
+   match_date)` and `(match_date, competition_id)` are equally fast for one day; the league comes first so that a
+   range of dates still works and the foreign key is covered.
+5. **An expression index needs exactly the same expression.** `home_goals + away_goals` makes the records page 140
+   times faster; an index on the two columns does nothing.
+6. **Some answers are better stored than searched.** No index can make an aggregate over all predictions selective;
+   the materialized view answers in 0.03 ms. Its refresh was made `CONCURRENTLY`, for readers, not for speed.
+7. **Indexes cost writes, but here little.** All new indexes are on `matches`, written once per season. The cost is
+   measurable (2.4 times slower per insert) but invisible in the import.
 
 ## Plans
 
