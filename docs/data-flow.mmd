@@ -1,0 +1,69 @@
+%% Data flow of the xEdge database: from the CSV files to the web app.
+%% Every box with a role name shows which login role does that work.
+%% The image docs/data-flow.png is made from this file with mermaid-cli.
+flowchart TB
+  subgraph SRC["Sources: CSV files, downloaded by hand"]
+    fd[/"football-data.co.uk<br/>56 files: results, statistics, odds"/]
+    wd[/"Wikidata<br/>9 files: stadiums"/]
+  end
+
+  subgraph IMP["Importer: xedge_import_job"]
+    stg_fd[("staging.football_data<br/>text, as delivered")]
+    stg_wd[("staging.wikidata_stadiums<br/>text, as delivered")]
+    clubs[("staging.wikidata_clubs<br/>Q-ID per team, written by hand")]
+    imp1{{"import_season()<br/>one file = one transaction"}}
+    imp2{{"import_stadiums()<br/>all files = one transaction"}}
+    rej[("staging.rejected_values<br/>invalid odds, skipped")]
+  end
+
+  subgraph TBL["Checked tables, third normal form"]
+    core[("teams, team_aliases, matches,<br/>match_team_stats, odds")]
+    stad[("stadiums<br/>and teams.stadium_id")]
+    ratings[("team_ratings")]
+    pred[("predictions")]
+  end
+
+  subgraph MOD["Model: xedge_model_job"]
+    elo{{"calculate_elo()"}}
+    base{{"compute_baseline_v0()"}}
+    refresh{{"refresh_track_record()<br/>CONCURRENTLY, as the owner"}}
+  end
+
+  subgraph WEB["Read by the web app: xedge_webapp_app"]
+    v1["v_matches"]
+    v2["v_market_probabilities"]
+    v3["v_match_probabilities"]
+    mv[("mv_track_record<br/>materialized view")]
+    vf["v_my_followed_matches"]
+    fm[("followed_matches<br/>row-level security")]
+  end
+
+  app(["Web app pages"])
+
+  fd -- "load_football_data.sh, COPY" --> stg_fd
+  stg_fd --> imp1
+  imp1 --> core
+  imp1 -- "invalid odd" --> rej
+
+  wd -- "load_wikidata.sh, COPY" --> stg_wd
+  stg_wd --> imp2
+  clubs --> imp2
+  imp2 --> stad
+
+  core --> elo --> ratings
+  core --> base --> pred
+  core -. "triggers settle when a score is known" .-> pred
+  pred --> refresh --> mv
+
+  core --> v1
+  stad --> v1
+  core --> v2
+  v1 --> v3
+  v2 --> v3
+  pred --> v3
+
+  v1 --> app
+  v3 --> app
+  mv --> app
+  app -- "follow, unfollow" --> vf
+  vf -- "own rows only" --> fm

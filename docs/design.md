@@ -18,6 +18,21 @@ The full structure is in [`sql/01_schema.sql`](../sql/01_schema.sql). The diagra
 | Predictions | `model_versions`, `predictions` | Probability per match, outcome and model version |
 | Users | `app_users`, `followed_matches` | Designed, but empty until the web app exists |
 
+## Data flow
+
+How the data goes from the CSV files to the web app, and which login role does each step. The diagram is made from
+[`data-flow.mmd`](data-flow.mmd).
+
+![Data flow of the xEdge database](data-flow.png)
+
+- **Importer:** copies each file as text into staging, then a procedure checks it and writes the checked tables. An
+  odd that is not valid goes to `staging.rejected_values`. See [Import](#import-from-csv-to-tables).
+- **Model:** reads the matches and writes the Elo ratings and the predictions. The triggers settle a prediction as soon
+  as the score is known, and `refresh_track_record()` stores the track record. See [Elo ratings](#elo-ratings) and
+  [Baseline model v0](#baseline-model-v0).
+- **Web app:** reads only the views and the stored track record, never the tables behind them. It changes only the
+  followed matches of the logged-in user. See [Views](#views) and [`security.md`](security.md).
+
 ## Normalisation
 
 The schema is in third normal form (3NF): every column depends on the key, the whole key and nothing but the key.
