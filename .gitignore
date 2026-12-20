@@ -3,3 +3,6 @@ data/raw/
 
 # Local passwords
 .env
+
+# The submission zip, built by scripts/build_submission.sh
+dist/
