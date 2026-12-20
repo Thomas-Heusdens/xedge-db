@@ -4,9 +4,25 @@
 
 | Data | Source | Licence | Accessed |
 |---|---|---|---|
-| Results, statistics and odds | [football-data.co.uk](https://www.football-data.co.uk/) | Not redistributed in this repository | December 2026 |
+| Results, statistics and odds | [football-data.co.uk](https://www.football-data.co.uk/) | Free for private use; see [Licences](#licences) | 15 December 2026 (files), 20 December 2026 (terms) |
 | Stadiums, coordinates and capacities | [Wikidata](https://www.wikidata.org) | [CC0 1.0](https://www.wikidata.org/wiki/Wikidata:Licensing) | 16 December 2026 |
 | Why Belenenses in our matches is not the club in Wikidata | [Wikipedia: B-SAD](https://en.wikipedia.org/wiki/B-SAD) | Only read, nothing copied | 17 December 2026 |
+
+## Licences
+
+**football-data.co.uk.** The [terms on the data page](https://www.football-data.co.uk/data.php) say that the files are
+free, meant for private individuals and for predicting league matches. Commercial use, and data-training products
+that collect the files with bots or scrapers, are not allowed. Nothing is said about sharing the files, and the site
+is "All Rights Reserved". This project uses the files privately, for a course, and downloads them by hand. That is why
+the CSV files are not in this repository: anyone who rebuilds the database downloads them from the source.
+
+**Wikidata.** All structured data of Wikidata is under [CC0 1.0](https://www.wikidata.org/wiki/Wikidata:Licensing): it
+may be used, changed and shared without conditions, also without naming the source. It is named here anyway.
+
+**Elo ratings and predictions** are calculated from these data by this project, so they have no source of their own.
+
+**The code** in this repository (`sql/`, `scripts/`, `tests/`, `perf/`) and the documentation are written for this
+project.
 
 ## Code
 
