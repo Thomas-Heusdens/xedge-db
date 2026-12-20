@@ -76,7 +76,8 @@ In short; every choice is explained in [`design.md`](design.md).
 - **Views for the web app.** The app never needs to know the joins, and it cannot read the tables behind them.
 - **A materialized view for the track record**, because it is read often and only changes after the model runs.
 
-The tables and their relations are in the [ERD](design.md).
+The tables and their relations are in the [ERD](design.md), and the way the data goes from the CSV files to the web
+app is in the [data-flow diagram](design.md#data-flow).
 
 ## Size
 
