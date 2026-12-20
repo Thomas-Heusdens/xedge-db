@@ -4,24 +4,34 @@ PostgreSQL database with historical football results, statistics, odds, stadiums
 8 European leagues (seasons 2019/20 to 2025/26), and the predictions of a simple baseline model.
 Project for the Data Management course.
 
-> Work in progress.
+It is the base of xEdge, a web app that shows how likely each outcome of a match is, puts its model next to the
+probability implied by the market's odds, and keeps a track record of how close each one came.
 
-## Requirements
+## Documentation
 
-- Docker with Docker Compose
-- A bash shell (on Windows: Git Bash)
+| Topic | Page |
+|---|---|
+| What the database is for, who connects, why relational | [`docs/use-case.md`](docs/use-case.md) |
+| ERD, data-flow diagram, normalisation and every design choice | [`docs/design.md`](docs/design.md) |
+| The course concepts used, and what each one protects | [`docs/concepts.md`](docs/concepts.md) |
+| The dataset: sources, size, known gaps | [`docs/dataset.md`](docs/dataset.md) |
+| Performance: five use cases measured before and after | [`docs/performance.md`](docs/performance.md) |
+| Security: roles, least privilege, row-level security | [`docs/security.md`](docs/security.md) |
+| Installation from zero, and the DDL export | [`docs/installation.md`](docs/installation.md) |
+| Sources and licences | [`docs/sources.md`](docs/sources.md) |
 
-## Getting started
+## Quick start
+
+Needs Docker and a bash shell (on Windows: Git Bash). The full guide, with the expected results, is in
+[`docs/installation.md`](docs/installation.md).
 
 ```bash
 cp .env.example .env        # then choose your own password in .env
 docker compose up -d --wait
-./scripts/reset_db.sh       # builds the database from zero (deletes all data)
+./scripts/reset_db.sh       # builds the structure from zero (deletes all data)
 ```
 
-Place the CSV files in `data/raw/football-data/` and `data/raw/wikidata/` as described in
-[`docs/dataset.md`](docs/dataset.md). Then load them, calculate the Elo ratings and the
-baseline predictions, and refresh the stored track record, in this order:
+Place the CSV files in `data/raw/` as described in [`docs/dataset.md`](docs/dataset.md), then:
 
 ```bash
 ./scripts/load_football_data.sh
@@ -29,54 +39,20 @@ baseline predictions, and refresh the stored track record, in this order:
 docker compose exec -T db psql -X -U xedge_model_job -d xedge -c "CALL calculate_elo()"
 docker compose exec -T db psql -X -U xedge_model_job -d xedge -c "CALL compute_baseline_v0()"
 docker compose exec -T db psql -X -U xedge_model_job -d xedge -c "CALL refresh_track_record()"
+./scripts/run_tests.sh      # runs all files in tests/, each rolled back
 ```
 
-Connect to the database:
-
-```bash
-docker compose exec db psql -U postgres -d xedge
-```
-
-## Testing
-
-```bash
-./scripts/run_tests.sh      # runs all files in tests/
-```
-
-Every test runs in a transaction that is rolled back, so no test data stays behind.
-
-A step-by-step demo of the row-level security: two made-up users of the web app each see and change only
-their own followed matches. It is rolled back too, and checks that nothing is left behind.
-
-```bash
-docker compose exec -T db psql -X -U postgres -d xedge < scripts/rls_demo.sql
-```
-
-## Performance
-
-Measure one use case from `perf/` 7 times (or N times) and print the median and the plan. Needs the full data. The
-results are in [`docs/performance.md`](docs/performance.md).
-
-```bash
-./scripts/measure_query.sh perf/02_matchday.sql [runs]
-```
-
-A demo with two sessions at the same time: during a plain refresh of the track record the web app has to wait, during
-`refresh_track_record()` (which refreshes `CONCURRENTLY`) it reads at once. Everything is rolled back.
-
-```bash
-./scripts/refresh_lock_demo.sh
-```
+The structure alone, without data, is also in one file: [`sql/ddl_export.sql`](sql/ddl_export.sql).
 
 ## Structure
 
 | Folder | Content |
 |---|---|
-| `sql/` | Numbered SQL files, run in order |
-| `scripts/` | Scripts to rebuild, load and test the database, and reports on the data |
-| `tests/` | SQL tests that check whether the database refuses bad data, and imports and calculates correctly |
+| `sql/` | Numbered SQL files, run in order by `reset_db.sh`, and `ddl_export.sql`, the same structure in one file |
+| `scripts/` | Scripts to rebuild, load, test, measure and export the database, reports on the data and two demos |
+| `tests/` | SQL tests that check whether the database refuses bad data, imports and calculates correctly, and gives every role exactly its rights |
 | `perf/` | The queries of the performance use cases, measured with `scripts/measure_query.sh` |
-| `docs/` | Design of the database, roles and rights ([`security.md`](docs/security.md)), performance ([`performance.md`](docs/performance.md)), description of the dataset and the sources used |
+| `docs/` | The documentation listed above, and the diagrams |
 
 ## Data
 
