@@ -4,6 +4,8 @@
 # All files together are one transaction: everything is loaded, or nothing. Running it again is
 # safe: the lines in staging are replaced, and the procedure leaves existing rows alone.
 # Run load_football_data.sh first, because the teams come from there.
+# It connects as xedge_import_job, the login role of the importer, not as the superuser: the load
+# can only do what sql/16_privileges.sql gives to xedge_importer.
 #
 # Usage (Git Bash, Linux or macOS):  ./scripts/load_wikidata.sh [folder]
 #   folder   holds stadiums_<league>.csv, e.g. stadiums_E0.csv (default: data/raw/wikidata)
@@ -46,7 +48,7 @@ files_to_sql() {
 
 # --single-transaction: BEGIN before the first command, COMMIT only if everything worked
 if ! files_to_sql | docker compose exec -T db sh -c \
-  'exec psql -X -q -At -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" --single-transaction -f -'; then
+  'exec psql -X -q -At -v ON_ERROR_STOP=1 -U xedge_import_job -d "$POSTGRES_DB" --single-transaction -f -'; then
   echo "FAILED: nothing is loaded" >&2
   exit 1
 fi
