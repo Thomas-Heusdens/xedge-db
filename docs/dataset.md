@@ -220,7 +220,7 @@ result moves more points than an expected one. The ratings are calculated from `
 download. Calculate them again after every load of matches, which takes about 1 second:
 
 ```bash
-docker compose exec -T db psql -X -U postgres -d xedge -c "CALL calculate_elo()"
+docker compose exec -T db psql -X -U xedge_model_job -d xedge -c "CALL calculate_elo()"
 ```
 
 There are 37,780 ratings: 2 new ones after each of the 18,754 matches, plus 272 start ratings. Every match has a rating

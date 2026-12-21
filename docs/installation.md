@@ -70,7 +70,8 @@ That is 56 files from football-data.co.uk (8 leagues x 7 seasons) and 9 files fr
 
 The first script takes about a minute. It prints one line per file and ends with
 `Done: 56 files, 18754 matches imported.` Every file is one transaction, and running it again changes nothing. The
-second one loads the stadiums, in one transaction, after the teams exist.
+second one loads the stadiums, in one transaction, after the teams exist. Both connect as the login role of the
+importer, `xedge_import_job`, not as the superuser, so the load can only do what that role is allowed to do.
 
 ## 7. Calculate the model
 

@@ -21,6 +21,10 @@ login role and one `GRANT xedge_webapp TO ...`.
 | `xedge_model` | `xedge_model_job` | Calculates the Elo ratings, the predictions and the track record |
 | `xedge_webapp` | `xedge_webapp_app` | Shows the views, and the followed matches of the user who is logged in |
 
+- **Every program logs in as its own login role.** `load_football_data.sh` and `load_wikidata.sh` connect as
+  `xedge_import_job`, the three model steps as `xedge_model_job`. Only the scripts that build, export, measure or check
+  the database run as `postgres`: `reset_db.sh`, `export_ddl.sh`, `measure_query.sh`, `run_tests.sh`, the two reports
+  and the demos. The tests and the demos switch to the other roles where they check their rights.
 - **The owner cannot log in.** The owner of an object may do everything with it, so nobody works as the owner day to
   day. The superuser `postgres` builds the database with `reset_db.sh` and can act as `xedge_admin` when needed.
 - **The owner is not the superuser.** The files in `sql/` run as `postgres`, and `16_privileges.sql` then gives every

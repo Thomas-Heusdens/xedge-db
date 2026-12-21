@@ -4,6 +4,8 @@
 # Every file is one transaction: it is loaded completely or not at all. The script stops at
 # the first file that fails; the files before it stay loaded. Running it again is safe: the
 # lines in staging are replaced, and the procedure leaves existing rows alone.
+# It connects as xedge_import_job, the login role of the importer, not as the superuser: the load
+# can only do what sql/16_privileges.sql gives to xedge_importer.
 #
 # Usage (Git Bash, Linux or macOS):  ./scripts/load_football_data.sh [folder]
 #   folder   holds <season>/<league>.csv, e.g. 2019-20/E0.csv (default: data/raw/football-data)
@@ -51,7 +53,7 @@ for file in "${files[@]}"; do
 
   # --single-transaction: BEGIN before the first command, COMMIT only if everything worked
   if ! loaded="$(file_to_sql "${file}" "${season%%-*}" "${league}" | docker compose exec -T db sh -c \
-    'exec psql -X -q -At -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" --single-transaction -f -')"; then
+    'exec psql -X -q -At -v ON_ERROR_STOP=1 -U xedge_import_job -d "$POSTGRES_DB" --single-transaction -f -')"; then
     echo "FAILED ${season}/${league}.csv: nothing of this file is loaded" >&2
     exit 1
   fi
