@@ -2,7 +2,8 @@
 # Run every test file in tests/ in name order and report which ones pass.
 # A .sql file fails as soon as one statement raises an error. Every .sql file runs
 # inside its own transaction and ends with ROLLBACK, so no test data stays behind.
-# A .sh file tests a script. It does not use the database, and fails when it ends with an error.
+# A .sh file tests what SQL in one session cannot: a script, or several connections at the same time. It fails when
+# it ends with an error, and changes nothing in the database.
 #
 # Usage (Git Bash, Linux or macOS):  ./scripts/run_tests.sh
 set -euo pipefail
