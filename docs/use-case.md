@@ -98,7 +98,10 @@ probability pages took 1.4 seconds. The data itself is described in [`dataset.md
 
 Not part of this course, but planned for the web app (the Final Work):
 
-- upcoming matches and current odds from an odds API;
+- upcoming matches and current odds from an odds API. **To do first:** `import_season` leaves a match that already exists
+  alone (`ON CONFLICT DO NOTHING`), so a score that arrives later or is corrected is not stored. It has to update the four
+  score columns; the triggers then settle the predictions. A postponed match needs a decision too: a new date now
+  counts as a new match, and the import stops;
 - a real model that replaces the baseline v0, as a new row in `model_versions`;
 - users who register and follow matches, with row-level security in production;
 - hosting the database online, with a password for every login role.

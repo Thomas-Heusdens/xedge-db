@@ -98,8 +98,8 @@ Expected:
 |---|---|---|---|---|---|---|
 | 18754 | 613996 | 208 | 37780 | 81295 | 0.22955 | 96 |
 
-Then run the tests. They end with `9 test file(s) run, 0 failed.` Every test runs in a transaction that is rolled
-back, so no test data stays behind.
+Then run the tests. They end with `10 test file(s) run, 0 failed.` Every SQL test runs in a transaction that is
+rolled back, so no test data stays behind. The last one tests the load scripts and does not use the database.
 
 ```bash
 ./scripts/run_tests.sh
@@ -162,5 +162,6 @@ run steps 6 and 7 again.
 | `Cannot connect to the Docker daemon` | Start Docker Desktop and wait until it runs |
 | `port is already allocated` | Another program uses 5432: set `POSTGRES_PORT` in `.env` to another port |
 | `No CSV files found` | The files are not in the folders of step 5 |
+| `REFUSED ...` | A CSV file has a name or a column name that is not allowed ([`security.md`](security.md#sql-injection-through-a-csv-file)). Download it again |
 | `$'\r': command not found` | The scripts got Windows line endings. Get the files again from Git or the zip; `.gitattributes` keeps them LF |
 | The track record is empty | `CALL refresh_track_record()` of step 7 was not run |

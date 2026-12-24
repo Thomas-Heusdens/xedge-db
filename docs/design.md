@@ -403,6 +403,9 @@ a followed match to another user. It also fails when a view other than `v_my_fol
 [`tests/08_security.sql`](../tests/08_security.sql) checks the roles, the owner of every object, every right of every role,
 and the row-level security, with real statements as each login role. Details in [`security.md`](security.md#tests).
 
+[`tests/10_load_scripts.sh`](../tests/10_load_scripts.sh) checks that the load scripts refuse a CSV file with SQL in its name or
+its column names.
+
 ```bash
 ./scripts/run_tests.sh
 ```
