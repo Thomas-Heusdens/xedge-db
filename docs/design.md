@@ -404,7 +404,7 @@ a followed match to another user. It also fails when a view other than `v_my_fol
 and the row-level security, with real statements as each login role. Details in [`security.md`](security.md#tests).
 
 [`tests/10_load_scripts.sh`](../tests/10_load_scripts.sh) checks that the load scripts refuse a CSV file with SQL in its name or
-its column names.
+its column names. [`tests/11_webapp_limits.sh`](../tests/11_webapp_limits.sh) checks the limits of the web app with real logins.
 
 ```bash
 ./scripts/run_tests.sh

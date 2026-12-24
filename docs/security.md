@@ -199,6 +199,35 @@ always misses one.
 The other lines need no check: they are the data of `COPY`, never part of a command. The functions and procedures do
 not build SQL from text either.
 
+## How much the web app may use
+
+Rights decide *what* a program may do, not *how much*. The web app is the only program that strangers can reach, so
+[`15_roles.sql`](../sql/15_roles.sql) also limits `xedge_webapp_app`. The values:
+
+| Limit | Value | Why this value |
+|---|---|---|
+| Connections | 50 | Half of the 100 of the server, so the importer and the model can always connect. More than about 25 at once gives no more pages ([load test](performance.md#many-visitors-at-the-same-time)) |
+| Disk space for one sort or hash (`temp_file_limit`) | 50 MB | No page of the web app uses any |
+| Time of one statement | 5 s | The slowest page in the load test took 0.26 s |
+| Waiting for a lock | 1 s | An error is better than a page that never answers |
+| An open transaction that does nothing | 5 s | It may hold a lock that others wait for |
+
+What the web app could do before, and what happens now:
+
+| The web app... | Without limits | With limits |
+|---|---|---|
+| opens as many connections as it can | It took all 97 free ones, and the model job was refused | It stops at 50, and the other programs connect |
+| locks `followed_matches` and never closes the transaction | Every other visitor waits, without end | Waiting stops after 1 s, and after 5 s the lock is gone |
+| sorts 2 million rows | Written to disk, without a limit | Stopped at 50 MB |
+| stores files in the database (large objects) | Allowed: PostgreSQL gives this right to `PUBLIC` | Permission denied, for every program ([`16_privileges.sql`](../sql/16_privileges.sql)) |
+
+- **Two of the limits also stop an attacker.** Only a superuser can change the connections and the disk space. A
+  role may change its own time limits, so those only protect against mistakes.
+- **They stand on the login role**, because a role does not inherit settings from its group. A second web server with
+  its own login role needs them too.
+- **They do not stop many heavy queries.** With 16 of them running all the time, the database gave about half as many
+  normal pages, with and without the limits. Limiting how often a visitor may ask is the job of the web app.
+
 ## Limits
 
 - **The database trusts the web app with `xedge.user_id`.** A role that may set it can also set another number. RLS
@@ -216,16 +245,20 @@ not build SQL from text either.
 
 `tests/08_security.sql`, rolled back at the end, checks:
 
-1. The roles: which exist, which can log in, who is a member of what, and that none can skip the checks.
+1. The roles: which exist, which can log in, who is a member of what, which limits they have, and that none can skip
+   the checks.
 2. The owner of every object, and that a new role gets nothing through PUBLIC.
 3. The full matrix: every right of the three groups on every table, column, view and function must be on the
    expected list, and every right on the list must exist. A forgotten `GRANT` and one too many are both found.
 4. Real statements as the three login roles: an import, Elo, the baseline, the refresh and a corrected score work,
-   and 19 statements outside each role's job give "permission denied".
+   and 24 statements outside each role's job give "permission denied".
 5. Row-level security with two made-up users, directly on the table and through the view.
 
 [`tests/10_load_scripts.sh`](../tests/10_load_scripts.sh) gives both load scripts files with SQL or a program in a column
 name or file name, and checks that they are refused before the database is called.
+
+[`tests/11_webapp_limits.sh`](../tests/11_webapp_limits.sh) logs in as the web app and tries to go over each limit, with
+55 connections at the same time. The settings of a role only count after a real login, so an SQL test cannot do this.
 
 ## Oracle equivalent
 
@@ -237,6 +270,7 @@ name or file name, and checks that they are refused before the database is calle
 | `REVOKE ... FROM PUBLIC` | The same | 3.3 |
 | Group role, `GRANT role TO role` | `CREATE ROLE`, `GRANT role TO user` | 3.6 |
 | `SELECT` on a view, not on its tables | The same | 4.3 |
+| `CONNECTION LIMIT` and settings on a role | A `PROFILE` with `SESSIONS_PER_USER` and `IDLE_TIME` | not in the course |
 | `SECURITY DEFINER` / `SECURITY INVOKER` | `AUTHID DEFINER` / `AUTHID CURRENT_USER` (Oracle's default is definer) | not in the course |
 | Row-level security, `CREATE POLICY` | Virtual Private Database, `DBMS_RLS.ADD_POLICY` | not in the course |
 | `current_setting('xedge.user_id')` | Application context, `SYS_CONTEXT` | not in the course |

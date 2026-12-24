@@ -60,8 +60,11 @@ taken away. Two routines run as the owner (`SECURITY DEFINER`), each for exactly
 `search_path`. **Row-level security** on `followed_matches` makes sure the web app only sees and changes the rows of
 the user who is logged in, even with a query without `WHERE`.
 
+The web app also has **limits**: at most 50 connections, 50 MB of disk space for a sort, and a maximum time for a
+statement, a lock and an open transaction. A mistake or an attack there cannot stop the other programs.
+
 Tested: [`tests/08_security.sql`](../tests/08_security.sql) compares every right of every role with the expected list,
-in both directions, and runs 19 forbidden statements as the login roles. Demo:
+in both directions, and runs 24 forbidden statements as the login roles. Demo:
 [`scripts/rls_demo.sql`](../scripts/rls_demo.sql). Details: [`security.md`](security.md).
 
 Oracle: `CREATE USER`, `GRANT`, `REVOKE`, `CREATE ROLE` (course 3); row-level security is Virtual Private Database.

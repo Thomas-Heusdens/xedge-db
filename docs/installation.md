@@ -98,8 +98,8 @@ Expected:
 |---|---|---|---|---|---|---|
 | 18754 | 613996 | 208 | 37780 | 81295 | 0.22955 | 96 |
 
-Then run the tests. They end with `10 test file(s) run, 0 failed.` Every SQL test runs in a transaction that is
-rolled back, so no test data stays behind. The last one tests the load scripts and does not use the database.
+Then run the tests. They end with `11 test file(s) run, 0 failed.` Every SQL test runs in a transaction that is
+rolled back, so no test data stays behind. The last two test the load scripts and the limits of the web app.
 
 ```bash
 ./scripts/run_tests.sh
@@ -114,12 +114,13 @@ docker compose exec -T db psql -X -U postgres -d xedge < scripts/extra_sources_r
 
 ## 9. Demos
 
-All three are rolled back or only read, so they leave the data as it is.
+All of them are rolled back or only read, so they leave the data as it is.
 
 | What | Command | Explained in |
 |---|---|---|
 | Row-level security: two users each see only their own followed matches | `docker compose exec -T db psql -X -U postgres -d xedge < scripts/rls_demo.sql` | [`security.md`](security.md#demo) |
 | One performance use case, 7 runs, median and plan | `./scripts/measure_query.sh perf/02_matchday.sql` | [`performance.md`](performance.md) |
+| Many visitors at the same time, about 45 seconds | `./scripts/load_test.sh` | [`performance.md`](performance.md#many-visitors-at-the-same-time) |
 | A refresh of the track record does not block the web app (about 9 seconds) | `./scripts/refresh_lock_demo.sh` | [`performance.md`](performance.md#step-4-the-track-record-stored-and-refreshed-without-blocking) |
 
 Open a `psql` session of your own:
