@@ -57,6 +57,11 @@ REVOKE ALL ON SCHEMA public FROM PUBLIC;
 REVOKE EXECUTE ON ALL ROUTINES IN SCHEMA public FROM PUBLIC;
 REVOKE EXECUTE ON ALL ROUTINES IN SCHEMA staging FROM PUBLIC;
 
+-- PostgreSQL can also store files, called large objects, and lets every role make them. xEdge does not use them, and
+-- a hacked program could fill the disk with them. These are the three functions that make a new one.
+REVOKE EXECUTE ON FUNCTION pg_catalog.lo_creat(integer), pg_catalog.lo_create(oid),
+                           pg_catalog.lo_from_bytea(oid, bytea) FROM PUBLIC;
+
 -- USAGE on a schema = may look inside it. Without it, the rights on its tables are of no use.
 -- xedge_admin needs it for the functions that run with its rights (part 6): the schema public belongs
 -- to the database owner, not to xedge_admin.

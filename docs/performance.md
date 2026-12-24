@@ -26,6 +26,8 @@ an expression index on the team pair. The reasons are below.
 | `ix_matches_total_goals` | `matches ((home_goals + away_goals), match_date)` | `sql/18_indexes.sql` | 5 |
 | `uq_mv_track_record_version_league_season_market` | `mv_track_record (model_version, competition_code, season_start_year, market_code)` | `sql/13_track_record.sql` | 3, refresh without blocking readers |
 
+Many visitors at the same time: about 1,600 pages per second, on the laptop ([load test](#many-visitors-at-the-same-time)).
+
 ## How we measure
 
 - The queries are in [`perf/`](../perf/), one use case per file, so "before" and "after" run exactly the same SQL.
@@ -334,6 +336,43 @@ transaction, 7 runs each:
 - `odds`, the biggest table and the one written most, got no new index. That was a result of measuring, not a rule,
   but it is the right place to be careful: every index there would be updated 613,996 times per load.
 
+## Many visitors at the same time
+
+The measurements above are one visitor at a time. [`scripts/load_test.sh`](../scripts/load_test.sh) opens many connections
+as the web app, which all ask for one page after the other, without a pause. The pages are the queries of the five use
+cases, with a random team, league and day, 10 seconds per step:
+
+| Connections | Pages per second | Median | 95% faster than | Slowest | Failed |
+|---|---|---|---|---|---|
+| 1 | 235 | 3.8 ms | 12.6 ms | 18 ms | 0 |
+| 10 | 1,541 | 4.7 ms | 21.6 ms | 29 ms | 0 |
+| 25 | 1,678 | 9.5 ms | 51.3 ms | 96 ms | 0 |
+| 50 | 1,618 | 22.5 ms | 95.5 ms | 256 ms | 0 |
+
+The same with 10 times the data (187,540 matches and 6,139,960 odds, copies of our own seasons moved to later years, in a
+separate copy of the database):
+
+| Connections | Pages per second | Median | 95% faster than | Slowest | Failed |
+|---|---|---|---|---|---|
+| 1 | 205 | 3.9 ms | 13.6 ms | 36 ms | 0 |
+| 25 | 1,654 | 9.8 ms | 50.9 ms | 88 ms | 0 |
+| 50 | 1,589 | 22.4 ms | 96.7 ms | 207 ms | 0 |
+
+- **More connections do not give more pages.** From about 10 to 25 connections the 16 processor threads of the laptop are
+  busy. With 50, every page only waits longer. So the web app should share about 25 connections between all its
+  visitors (a connection pool), and one database container is enough: at 1,600 pages per second, 16,000 visitors can
+  each open a page every 10 seconds.
+- **10 times the data costs almost nothing**, because every page finds its rows through an index: it reads the odds of
+  10 or 38 matches, however many there are.
+- **What is not measured:** the network, the web app itself, and following a match (the test only reads). The test
+  program runs on the same processor as the database. On a smaller server the numbers will be lower, so run the test
+  again there.
+
+```bash
+./scripts/load_test.sh               # 1, 10, 25 and 50 connections, 10 seconds each
+./scripts/load_test.sh 20 "25 40"    # 20 seconds each, other numbers of connections
+```
+
 ## Conclusions
 
 1. **First look at the plan, then at indexes.** The two slowest pages (1.4 s each) did not miss an index. The view did
@@ -353,6 +392,8 @@ transaction, 7 runs each:
    the materialized view answers in 0.03 ms. Its refresh was made `CONCURRENTLY`, for readers, not for speed.
 7. **Indexes cost writes, but here little.** All new indexes are on `matches`, written once per season. The cost is
    measurable (2.4 times slower per insert) but invisible in the import.
+8. **Fast for one is not the same as fast for many.** The processor is the limit, not the number of connections: from
+   25 to 50 connections, the pages per second stay the same and the waiting time doubles.
 
 ## Plans
 

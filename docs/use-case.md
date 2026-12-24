@@ -104,4 +104,5 @@ Not part of this course, but planned for the web app (the Final Work):
   counts as a new match, and the import stops;
 - a real model that replaces the baseline v0, as a new row in `model_versions`;
 - users who register and follow matches, with row-level security in production;
-- hosting the database online, with a password for every login role.
+- hosting the database online, with a password for every login role, encrypted connections (TLS), a daily backup, and a
+  limit in the web app on how often a visitor may ask for a page.

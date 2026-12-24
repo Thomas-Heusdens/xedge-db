@@ -52,3 +52,17 @@ COMMENT ON ROLE xedge_webapp     IS 'xEdge group role: reads the views and chang
 COMMENT ON ROLE xedge_import_job IS 'xEdge login role of the import scripts, member of xedge_importer';
 COMMENT ON ROLE xedge_model_job  IS 'xEdge login role of the model calculations, member of xedge_model';
 COMMENT ON ROLE xedge_webapp_app IS 'xEdge login role of the web app, member of xedge_webapp';
+
+-- Limits for the web app: it is the only program that strangers can reach, so a mistake or an attack in it must not
+-- stop the other programs. They stand on the login role, because a role does not inherit settings from its group.
+-- The values are explained and tested in docs/security.md.
+--
+-- Two hard limits: only a superuser can change them.
+-- 50 of the 100 connections of the server, so the importer and the model can always connect.
+ALTER ROLE xedge_webapp_app CONNECTION LIMIT 50;
+-- Disk space for one big sort. No page of the web app needs any.
+ALTER ROLE xedge_webapp_app SET temp_file_limit = '50MB';
+-- Three time limits against mistakes. The web app can change these itself, so they do not stop an attacker.
+ALTER ROLE xedge_webapp_app SET statement_timeout = '5s';                       -- a query that never ends
+ALTER ROLE xedge_webapp_app SET lock_timeout = '1s';                            -- waiting for a lock of somebody else
+ALTER ROLE xedge_webapp_app SET idle_in_transaction_session_timeout = '5s';     -- a transaction that was never closed

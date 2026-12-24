@@ -50,6 +50,22 @@ BEGIN
 END;
 $$;
 
+-- The web app has its limits, and no other xEdge role has a setting. tests/11_webapp_limits.sh checks that they work
+DO $$
+DECLARE
+    limits text;
+BEGIN
+    SELECT string_agg(rolname || ' ' || rolconnlimit || ' ' || coalesce(settings, '-'), '; ' ORDER BY rolname) INTO limits
+    FROM (SELECT rolname, rolconnlimit, (SELECT string_agg(s, ', ' ORDER BY s) FROM unnest(rolconfig) AS s) AS settings
+          FROM pg_roles
+          WHERE rolname LIKE 'xedge\_%' AND (rolconnlimit <> -1 OR rolconfig IS NOT NULL)) AS r;
+    IF limits IS DISTINCT FROM
+       'xedge_webapp_app 50 idle_in_transaction_session_timeout=5s, lock_timeout=1s, statement_timeout=5s, temp_file_limit=50MB' THEN
+        RAISE EXCEPTION 'unexpected limits: %', limits;
+    END IF;
+END;
+$$;
+
 -- --- 1b. Owner ---------------------------------------------------------------------------
 
 -- xedge_admin owns every table, view, function and procedure, and the schema staging
@@ -341,6 +357,13 @@ CALL pg_temp.must_be_denied('xedge_webapp_app', $$UPDATE v_my_followed_matches S
 CALL pg_temp.must_be_denied('xedge_webapp_app', $$CALL refresh_track_record()$$);
 CALL pg_temp.must_be_denied('xedge_webapp_app', $$CREATE TABLE my_own_table (id integer)$$);
 CALL pg_temp.must_be_denied('xedge_webapp_app', $$CREATE TEMP TABLE my_temp_table (id integer)$$);
+
+-- No program can store large objects, or lift a hard limit
+CALL pg_temp.must_be_denied('xedge_webapp_app', $$SELECT lo_from_bytea(0, 'x')$$);
+CALL pg_temp.must_be_denied('xedge_webapp_app', $$SELECT lo_create(0)$$);
+CALL pg_temp.must_be_denied('xedge_import_job', $$SELECT lo_creat(-1)$$);
+CALL pg_temp.must_be_denied('xedge_webapp_app', $$SET temp_file_limit = -1$$);
+CALL pg_temp.must_be_denied('xedge_webapp_app', $$ALTER ROLE xedge_webapp_app CONNECTION LIMIT -1$$);
 
 -- --- 4. Row-level security ------------------------------------------------------------
 
