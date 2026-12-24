@@ -6,6 +6,7 @@
 # Run load_football_data.sh first, because the teams come from there.
 # It connects as xedge_import_job, the login role of the importer, not as the superuser: the load
 # can only do what sql/16_privileges.sql gives to xedge_importer.
+# The file names and column names of all files are checked first (check_csv.sh): they become part of the SQL.
 #
 # Usage (Git Bash, Linux or macOS):  ./scripts/load_wikidata.sh [folder]
 #   folder   holds stadiums_<league>.csv, e.g. stadiums_E0.csv (default: data/raw/wikidata)
@@ -15,12 +16,15 @@ shopt -s nullglob
 folder="${1:-$(dirname "${BASH_SOURCE[0]}")/../data/raw/wikidata}"
 folder="$(cd "${folder}" && pwd)"
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
+source scripts/check_csv.sh
 
 files=("${folder}"/stadiums_*.csv)
 if [ "${#files[@]}" -eq 0 ]; then
   echo "No files stadiums_<league>.csv found in ${folder}" >&2
   exit 1
 fi
+
+check_csv_files '^stadiums_[A-Za-z0-9]+\.csv$' "${files[@]}"
 
 # Print the SQL that loads all files: empty staging, copy every file, import, count.
 files_to_sql() {
