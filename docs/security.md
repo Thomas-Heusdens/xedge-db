@@ -184,6 +184,21 @@ step above. It ends with `ROLLBACK` and checks that no user, row or view is left
 docker compose exec -T db psql -X -U postgres -d xedge < scripts/rls_demo.sql
 ```
 
+## SQL injection through a CSV file
+
+The load scripts turn the first line of a CSV file into the column list of a `COPY` command, and the file name into the
+league code. That text becomes part of the SQL. A file with a prepared first line could therefore run its own SQL, and
+even programs in the container, because `psql` runs a program after `\!`. The rights of `xedge_import_job` do not stop
+that: such a program runs outside the role.
+
+So [`check_csv.sh`](../scripts/check_csv.sh) checks all files before anything is sent to the database. A column name may
+only have letters, digits, `<`, `>` and `.`, and a file name must look like `E0.csv` or `stadiums_E0.csv`. One wrong
+file stops the whole load. The list says what is allowed, not what is forbidden: a list of forbidden characters
+always misses one.
+
+The other lines need no check: they are the data of `COPY`, never part of a command. The functions and procedures do
+not build SQL from text either.
+
 ## Limits
 
 - **The database trusts the web app with `xedge.user_id`.** A role that may set it can also set another number. RLS
@@ -208,6 +223,9 @@ docker compose exec -T db psql -X -U postgres -d xedge < scripts/rls_demo.sql
 4. Real statements as the three login roles: an import, Elo, the baseline, the refresh and a corrected score work,
    and 19 statements outside each role's job give "permission denied".
 5. Row-level security with two made-up users, directly on the table and through the view.
+
+[`tests/10_load_scripts.sh`](../tests/10_load_scripts.sh) gives both load scripts files with SQL or a program in a column
+name or file name, and checks that they are refused before the database is called.
 
 ## Oracle equivalent
 
